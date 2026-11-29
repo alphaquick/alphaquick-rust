@@ -1,4 +1,4 @@
-03402adfdbb84fa96d0b59eb8f5f679236b4ff62d03939869196b5737914b731  ZEC_HLC_20261014_sample.bin.lz4  https://alphaquick.io/orderlog/sample/ZEC_HLC_20261014_sample.bin.lz4
-1a214b91636f0b3ba8de76fa5ac26ac32caeacb4f3641c1d6532542215c24968  HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4  https://alphaquick.io/api/data/samples/hyperliquid-orderlog/HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4
-e9c3d2ad81c078f3f8f003e84acd2f8aa8e5121670b7a131930af58ff094445f  BTC_HYPERLIQUID_20261101.bin.lz4  https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261101.bin.lz4
-01f4f24ba62e3b086af2637740d2c56a9b13af5c32a3a59cc75c6819699d71a9  BTC_HYPERLIQUID_20260622_sample.bin.lz4  https://alphaquick.io/replay/sample/BTC_HYPERLIQUID_20260622_sample.bin.lz4
+639dc143f628053fd49c7b7d270e30a462f3ca099f33d50f571dc2645109acd2  hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4  https://alphaquick.io/api/data/samples/hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4
+43118d71970f574e7c427ce92ceb30dc1beb24e2cd5b2a9d1fe022caef269f91  hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4  https://alphaquick.io/api/data/samples/hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4
+ea5d504bec1e4e96dd01f8e81e20dae0c13d310e764ff6fb2868b76dc4e66679  l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4  https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4
+97ec28ac6f3e2031f8609ebb64f94b0f087ef09d16cb6575104aa89718d7ce4f  l2-depth-trades/BTC_HYPERLIQUID_20261127.continuity.jsonl  https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261127.continuity.jsonl

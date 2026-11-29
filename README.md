@@ -8,22 +8,26 @@ A Rust library that reads AlphaQuick market data files (`.bin.lz4`):
   continuity file next to each (`….continuity.jsonl`) says where the feed
   broke and the book is not known.
 - **Hyperliquid order log**: every order and every trade of one Hyperliquid
-  instrument for a day, with accounts and queue positions (Level 3). This
-  covers main perpetuals, HIP-3 markets, spot and HIP-4 outcome markets, one
-  folder per type in each day: `PERPS/BTC_HLC_20261119.bin.lz4`,
-  `HIP3/xyz_NVDA_…`, `SPOT/HYPE_USDC_…` (the venue's `@107`) and
-  `HIP4/<title>_id<outcome id>_…`.
+  instrument for a day, with accounts and queue positions (Level 3), and in
+  a perpetual market's file every account's position. This covers main
+  perpetuals, HIP-3 markets, spot and HIP-4 outcome markets, one folder per
+  type in each day: `PERPS/BTC_HLC_20261124.bin.lz4`, `HIP3/xyz_CL_…`,
+  `SPOT/PURR_USDC_…` and `HIP4/<title>_id<outcome id>_…`. Each day also has a
+  wallet file, `WALLETS_HLC_<day>.jsonl.lz4` (feature `wallets`).
 
 The crate reads the container, decodes the records and rebuilds the books:
 a price-level book for L2 files, and an order-level book with the queue at
 every price for the order log. Prices and sizes stay integers scaled by 10⁸,
 exactly as the files store them. It reads a file one frame at a time, so
-memory stays small whatever the file's size: a full replay of the 88 MB (MB of 1024×1024 bytes, as on alphaquick.io) order
-log of `xyz:CL` for one day (4.4 million order events) takes about half a
-second.
+memory stays small whatever the file's size: a full replay of the free
+sample `xyz_CL_HLC_20261124.bin.lz4` (447 MB, MB of 1024×1024 bytes as on
+alphaquick.io; 21.7 million order events, 36,966 trades, every account's
+position followed) takes 2.3 s on one core of an Apple-silicon laptop, in 5 MB of memory (the
+Python package: 26.5 s).
 
 The only dependency is [`lz4_flex`](https://crates.io/crates/lz4_flex), and
-the crate has no unsafe code. Minimum Rust version: 1.81.
+the crate has no unsafe code. Minimum Rust version: 1.81. The optional
+feature `wallets` adds `lz4_flex`'s frame decoder (and its `twox-hash`).
 
 ## Install
 
@@ -43,8 +47,8 @@ use alphaquick::l2::{self, Event};
 use alphaquick::{continuity, L2Book};
 
 fn main() -> alphaquick::Result<()> {
-    let data = "BTCUSDT_BINANCE_USDM_20261126.bin.lz4";
-    // Where the feed broke: BTCUSDT_BINANCE_USDM_20261126.continuity.jsonl
+    let data = "BTC_HYPERLIQUID_20261127.bin.lz4";
+    // Where the feed broke: BTC_HYPERLIQUID_20261127.continuity.jsonl
     let lines = continuity::read(continuity::path_of(data))?;
     let mut book = L2Book::new();
     let mut trades = 0;
@@ -108,11 +112,11 @@ use alphaquick::time::{format_fixed, UtcDateTime, TICKS_PER_SECOND};
 use alphaquick::Side;
 
 fn main() -> alphaquick::Result<()> {
-    let mut replay = Replay::open("ZEC_HLC_20261014_sample.bin.lz4")?;
+    let mut replay = Replay::open("SPOT/PURR_USDC_HLC_20261124.bin.lz4")?;
 
-    // The book at 00:15 UTC ...
-    let midnight = UtcDateTime::from_yyyymmdd(20261014).unwrap().to_ticks();
-    replay.run_until(midnight + 15 * 60 * TICKS_PER_SECOND)?;
+    // The book at 12:00 UTC ...
+    let midnight = UtcDateTime::from_yyyymmdd(20261124).unwrap().to_ticks();
+    replay.run_until(midnight + 12 * 3600 * TICKS_PER_SECOND)?;
     let book = replay.book();
     if let Some(best) = book.best_bid() {
         println!("best bid {}", format_fixed(best));
@@ -129,7 +133,7 @@ fn main() -> alphaquick::Result<()> {
             trades += 1;
         }
     }
-    println!("{trades} trades after 00:15");
+    println!("{trades} trades after 12:00");
     Ok(())
 }
 ```
@@ -164,10 +168,63 @@ removal later in the same block, are not counted by `depth` and
 - `Block::local_time_ns` equals the block time: the files carry no time of
   receipt, so add your own feed delay to model when data could be seen.
 
+- Order types 6 to 8: `OrderType::TRAILING_STOP_MARKET`,
+  `TRAILING_STOP_LIMIT` (a triggered one behaves like a stop market or stop
+  limit) and `VAULT_CLOSE` (the exchange closing a position as an account
+  leaves a vault; a reduce-only Ioc that never rests).
+
+#### Positions
+
+A perpetual market's file (`PERPS`, `HIP3`) holds every account's position at
+00:00 UTC (`Record::Position`: size, entry notional, margin mode, leverage),
+and every trade carries both accounts' position before it. `Replay` rolls
+each position through the fills with the exchange's entry rule
+(`orderlog::position_fill`):
+
+```rust,no_run
+use alphaquick::orderlog::Replay;
+use alphaquick::time::format_fixed;
+
+fn main() -> alphaquick::Result<()> {
+    let mut replay = Replay::open("HIP3/xyz_CL_HLC_20261124.bin.lz4")?;
+    replay.run()?;
+    let mid = replay.book().mid().unwrap_or_default();
+    let mut open: Vec<_> = replay.positions().values().filter(|p| p.size != 0).collect();
+    open.sort_by_key(|p| std::cmp::Reverse(p.size.unsigned_abs()));
+    for p in open.iter().take(3) {
+        println!(
+            "{} at {} unrealized {:?} realized {}",
+            format_fixed(p.size),
+            p.entry_price().map_or("-".into(), format_fixed),
+            p.unrealized(mid),
+            format_fixed(p.realized)
+        );
+    }
+    assert_eq!(replay.position_mismatches(), 0); // every fill's start position agrees
+    Ok(())
+}
+```
+
+`Replay::positions()` maps each account id to an `AccountPosition`: `size`,
+`entry_price()`, `entry_notional()`, `realized` (since 00:00),
+`unrealized(mark)`, `day_pnl(mark, start_mark)`, `start_size`, `margin`,
+`leverage`, `fills`; all ×10⁸, before fees and funding. The files hold no
+mark price: `OrderBook::mid()` is a fair one. Each fill's start position is
+checked against the rolled one (`position_mismatches()`, 0 on the free
+xyz:CL sample: 2,166 positions at 00:00, 2,188 at the end, the largest a
+short of 120,000 at 92.8074). Spot and HIP-4 files are not rolled
+(`tracks_positions()` is `false`): their start positions are token balances.
+Perpetual files published before 29 November 2026 have no POSITION records;
+an account that held a position before its first fill there has
+`entry_known == false` until it goes flat.
+
+#### HIP-4 outcome markets
+
 For a HIP-4 outcome market with both books in one file (META flag 1, coin
 `HIP4:<outcome id>`, file `<title>_id<outcome id>_HLC_<day>.bin.lz4` in the
 day's `HIP4/` folder), `replay.last_trade_kind()` says whether a trade
-exchanged tokens on one book, minted a pair or merged one, and
+exchanged tokens on one book, minted a pair or merged one, or was a system
+print (`TradeKind::System`: a settlement or outcome action), and
 `outcome::as_placed` turns an order back into the side and price it was
 placed at. Both books share the price levels, but an order of one book is
 never ahead of an order of the other: `queue_position` counts only the
@@ -179,8 +236,9 @@ order's own book, and `queue_of_book` lists one book's queue.
   `OrderBook` and `L2Book` can be fed by hand.
 - `container::Blocks` and `container::RawRecords` give the decompressed
   blocks and the raw records, for record kinds of your own.
-- `names` reads file names (`parse_l2_name`, `parse_orderlog_name`),
-  `detect` tells the dataset from a file's first record, and `time` converts
+- `names` reads file names (`parse_l2_name`, `parse_orderlog_name`,
+  `parse_wallets_name`), `detect` tells the dataset from a file's first
+  bytes (a wallet file is `FileKind::Wallets`), and `time` converts
   the 100 ns ticks the records use. For an order-log path the folder says the
   market type (`PERPS`, `HIP3`, `SPOT`, `HIP4`); a bare name is read by its
   shape (`<title>_id<N>` is the outcome `HIP4:<N>`, `<dex>_<COIN>` with the
@@ -190,26 +248,52 @@ order's own book, and `queue_of_book` lists one book's queue.
   is listed in the day's `INSTRUMENTS_HLC_<day>.json`. A HIP-4 title is
   written with `22:50` as `2250`, `$` left out and every other run of
   characters but letters, digits and dots inside numbers as `-`, never
-  shortened.
+  shortened. Names the converter can write but no published day holds read
+  too: `<title>_id<N>_side<S>` (one side's book, `#<10N+S>`), `SPOT/pair<N>`
+  and a venue id after a name two markets share (`SPOT/HYPE_USDC_232` is
+  `@232`).
 - `continuity` reads continuity files: `read`, `parse`, `Line::parse`.
+- `wallets` (feature `wallets`): `wallets::Reader` reads the day's wallet
+  file, `WALLETS_HLC_<day>.jsonl.lz4` (one LZ4 frame of JSON lines: every
+  account with a balance at 00:00, its balances, sub-accounts, agents,
+  vaults, referrer and fee rates): `meta()` is the first line, and each
+  item an account's line as JSON text, for the JSON crate of your choice.
 
 ## Examples
 
 ```sh
-# What a file holds: counts, time range, the book at the end
-cargo run --release --example info -- ZEC_HLC_20261014_sample.bin.lz4
+# What a file holds: counts, time range, the positions, the book at the end
+cargo run --release --example info -- SPOT/PURR_USDC_HLC_20261124.bin.lz4
 
-# The book at 00:15 UTC on the file's day, ten levels, the first five orders at each best price
-cargo run --release --example book_at -- ZEC_HLC_20261014_sample.bin.lz4 00:15 --levels 10 --queue 5
+# The book at 12:00 UTC on the file's day, ten levels, the first five orders at each best price
+cargo run --release --example book_at -- SPOT/PURR_USDC_HLC_20261124.bin.lz4 12:00 --levels 10 --queue 5
+
+# A HIP-4 market: its description, both books as one ladder, the chance, trades by kind
+cargo run --release --example hip4 -- HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4 12:00
+
+# The largest positions of a perpetual market at 12:00
+cargo run --release --example positions -- HIP3/xyz_CL_HLC_20261124.bin.lz4 12:00 --top 5
 ```
 
-Both work with L2 and order-log files. For an L2 file they read the
-continuity file next to it when there is one, and `book_at` says so when the
-moment is in a gap. Free sample files to try them on are
-listed on the format pages below, for example
-[ZEC_HLC_20261014_sample.bin.lz4](https://alphaquick.io/orderlog/sample/ZEC_HLC_20261014_sample.bin.lz4)
-and
-[BTC_HYPERLIQUID_20261101.bin.lz4](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261101.bin.lz4).
+`info` and `book_at` work with L2 and order-log files. For an L2 file they
+read the continuity file next to it when there is one, and `book_at` says so
+when the moment is in a gap. The free samples to try them on (no account
+needed):
+
+| File | What | Size |
+|---|---|---|
+| [`SPOT/PURR_USDC_HLC_20261124.bin.lz4`](https://alphaquick.io/api/data/samples/hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4) | order log, PURR/USDC spot, 24 Nov 2026 | 15 MB |
+| [`HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4`](https://alphaquick.io/api/data/samples/hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4) | order log, a HIP-4 market, both books | 1 MB |
+| [`HIP3/xyz_CL_HLC_20261124.bin.lz4`](https://alphaquick.io/api/data/samples/hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4) | order log, xyz:CL (HIP-3), with the 00:00 positions | 470 MB |
+| [`PERPS/BTC_HLC_20261124.bin.lz4`](https://alphaquick.io/api/data/samples/hyperliquid-orderlog/PERPS/BTC_HLC_20261124.bin.lz4) | order log, BTC perpetual, with the 00:00 positions | 3.2 GB |
+| [`BTC_HYPERLIQUID_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4) and its [continuity file](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261127.continuity.jsonl) | L2, Hyperliquid BTC | 11 MB |
+| [`BTC_HYPERLIQUID_BBO_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.bin.lz4) | L2, Hyperliquid BTC best bid and offer | 16 MB |
+| [`BTC-USDT-SWAP_OKX_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC-USDT-SWAP_OKX_20261127.bin.lz4) | L2, OKX BTC-USDT-SWAP | 84 MB |
+| [`SOLUSDT_BINANCE_USDM_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_USDM_20261127.bin.lz4) | L2, Binance USDⓈ-M SOLUSDT | 216 MB |
+| [`SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4) | L2, Binance USDⓈ-M SOLUSDT best bid and offer | 129 MB |
+
+Sizes in MB of 10⁶ bytes. Downloads of samples are limited to 30 an hour per
+address.
 
 ## Formats
 
@@ -222,31 +306,27 @@ The same reader for Python: [alphaquick-python](https://github.com/alphaquick/al
 ## Tests
 
 ```sh
-cargo test
+cargo test --all-features
 ```
 
 The unit tests write small synthetic files. The tests in `tests/samples.rs`
-read the free sample files listed in `tests/samples.txt`, with their URLs and
-SHA-256, and run when `ALPHAQUICK_SAMPLES_DIR` names a directory that holds
-them:
+read the free sample files listed in `tests/samples.txt` (PURR/USDC, the
+Arsenal HIP-4 market, Hyperliquid BTC L2 and its continuity file: 28 MB) and
+`tests/samples-large.txt` (xyz:CL, 470 MB), with their URLs and SHA-256, and
+run when `ALPHAQUICK_SAMPLES_DIR` names a directory that holds them under
+their folders:
 
 ```sh
-mkdir -p samples && cd samples
-while read -r sum name url; do curl -fsSL -o "$name" "$url"; done < ../tests/samples.txt
-cd .. && ALPHAQUICK_SAMPLES_DIR=samples cargo test
+cat tests/samples.txt | while read -r sum name url; do
+  mkdir -p "samples/$(dirname "$name")" && curl -fsSL -o "samples/$name" "$url"
+done
+ALPHAQUICK_SAMPLES_DIR=samples cargo test --release
 ```
 
-Each sample test is skipped when its file is missing. `zec_order_log`,
-`zec_run_until_applies_blocks_and_runs_on_in_steps`,
-`hip4_outcome_market_with_both_books`,
-`a_moment_before_the_day_gives_the_day_start_book`, `l2_whole_day` and
-`l2_depth_replay_sample` read the pinned samples. `xyz_cl_whole_day`,
-`purr_usdc_v2_is_never_crossed` and `hip4_v2_outcome_file` read larger
-files that are not free samples (`xyz_CL_HLC_20261101`, and
-`SPOT/PURR_USDC_HLC_20261117` and
-`HIP4/2026-2027-English-Premier-League-winner-Arsenal_id1473_HLC_20261117`
-from `hyperliquid/hlc_v2/20261117/`); put them in the same directory (the
-17 November files in their `SPOT/` and `HIP4/` folders) to run them.
+Each sample test is skipped when its file is missing:
+`spot_order_log_purr_usdc`, `run_until_applies_blocks_and_runs_on_in_steps`,
+`hip4_outcome_market_with_both_books` and `l2_whole_day_with_its_gaps` read
+the small samples, `perpetual_positions_xyz_cl` the xyz:CL file.
 
 ## License
 

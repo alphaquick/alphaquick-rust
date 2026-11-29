@@ -14,6 +14,7 @@
 //! <YYYYMMDD>/SPOT/<BASE>_<QUOTE>_HLC_<YYYYMMDD>.bin.lz4      spot pairs: HYPE_USDC (@107), PURR_USDC
 //! <YYYYMMDD>/HIP4/<title>_id<outcome id>_HLC_<YYYYMMDD>.bin.lz4   HIP-4 outcome markets, both books
 //! <YYYYMMDD>/INSTRUMENTS_HLC_<YYYYMMDD>.json                 every file of the day, with its venue id
+//! <YYYYMMDD>/WALLETS_HLC_<YYYYMMDD>.jsonl.lz4                every account with a balance at 00:00
 //! ```
 //!
 //! A HIP-4 market's title is written with `22:50` as `2250`, `$` left out
@@ -22,7 +23,14 @@
 //! (`BTC-touches-60000-by-2026-12-01-0000-UTC_id37348`). The name is a label
 //! to read: the venue's own id of a spot pair (`@107`) or of an outcome
 //! (`HIP4:<id>`) is the coin of the file's META record and is listed in
-//! `INSTRUMENTS_HLC_<YYYYMMDD>.json`.
+//! `INSTRUMENTS_HLC_<YYYYMMDD>.json`. A HIP-4 market missing from the
+//! exchange's registry is `outcome_id<N>`.
+//!
+//! The converter can also write, though no published day has them: a HIP-4
+//! side book apart from its outcome's file, `<title>_id<N>_side<S>` (the
+//! venue's coin `#<10 × N + S>`); a spot pair whose tokens it cannot name,
+//! `SPOT/pair<N>` (`@<N>`); and, where two markets would get the same name,
+//! the venue id after it (`SPOT/<BASE>_<QUOTE>_<N>` is `@<N>`).
 //!
 //! When a path has one of those folders, the folder says the market type
 //! ([`parse_orderlog_name`]); a bare name is read by its shape
@@ -55,6 +63,8 @@ pub const L2_VENUES: &[&str] = &[
     "BINANCE_BBO_SPOT",
     "HYPERLIQUID_NODE",
     "HYPERLIQUID_BBO",
+    // not a published code (the venue is HYPERLIQUID_BBO); read for files named so by hand
+    "HYPERLIQUID_bbo",
     "BYBIT_INVERSE",
     "BINANCE_COINM",
     "BINANCE_USDM",
@@ -197,18 +207,50 @@ pub fn parse_l2_name(name: impl AsRef<Path>) -> Option<L2Name> {
     })
 }
 
-/// `<title>_id<outcome id>`: `HIP4:<outcome id>`.
+fn is_digits(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
+    len.contains(&s.len()) && all_bytes(s, |b| b.is_ascii_digit())
+}
+
+/// `<title>_id<outcome id>`: `HIP4:<outcome id>`; with `_side<S>`, one
+/// side's book, `#<10 × id + S>`. Either can carry the venue id after it
+/// (`_HIP4_<id>`, `_<digits>`) where two markets would share a name.
 fn outcome_coin(stem: &str) -> Option<(String, String)> {
     if stem.len() > MAX_OUTCOME_NAME {
         return None;
     }
-    let (title, id) = stem.rsplit_once("_id")?;
-    if is_coin_name(title) && (1..=10).contains(&id.len()) && all_bytes(id, |b| b.is_ascii_digit())
-    {
-        Some((format!("HIP4:{id}"), "outcome".to_owned()))
-    } else {
-        None
+    let (title, rest) = stem.split_once('_')?;
+    let mut parts = rest.strip_prefix("id")?.split('_');
+    let id = parts.next()?;
+    if !is_coin_name(title) || !is_digits(id, 1..=10) {
+        return None;
     }
+    let mut next = parts.next();
+    let side = match next.and_then(|part| part.strip_prefix("side")) {
+        Some(side @ ("0" | "1")) => {
+            next = parts.next();
+            Some(side)
+        }
+        Some(_) => return None,
+        None => None,
+    };
+    // the venue id of a name two markets would share
+    match next {
+        None => {}
+        Some("HIP4") if parts.next().is_some_and(|n| is_digits(n, 1..=10)) => {}
+        Some(n) if is_digits(n, 2..=12) => {}
+        Some(_) => return None,
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    let coin = match side {
+        Some(side) => format!(
+            "#{}",
+            id.parse::<u64>().ok()? * 10 + side.parse::<u64>().ok()?
+        ),
+        None => format!("HIP4:{id}"),
+    };
+    Some((coin, "outcome".to_owned()))
 }
 
 /// `<dex>_<coin>`, the dex in lower case: `(dex:coin, dex)`.
@@ -287,12 +329,50 @@ pub fn orderlog_coin_in(folder: &str, stem: &str) -> Option<(String, String)> {
     let short = || stem.chars().count() <= MAX_NAME;
     match folder {
         "HIP4" => outcome_coin(stem),
-        "PERPS" => (short() && is_coin_name(stem)).then(|| (stem.to_owned(), "perp".to_owned())),
-        "HIP3" => hip3_coin(stem).filter(|_| short()),
+        "PERPS" => {
+            // <COIN>, or <COIN>_<COIN> where two markets would share the name
+            let coin = match stem.split_once('_') {
+                Some((coin, again)) if coin == again => coin,
+                Some(_) => return None,
+                None => stem,
+            };
+            (short() && is_coin_name(coin)).then(|| (coin.to_owned(), "perp".to_owned()))
+        }
+        "HIP3" => {
+            if !short() {
+                return None;
+            }
+            if let Some(hip3) = hip3_coin(stem) {
+                return Some(hip3);
+            }
+            // <dex>_<COIN>_<dex>_<COIN> where two markets would share the name
+            let half = stem.len().checked_sub(1)? / 2;
+            let (first, second) = (stem.get(..half)?, stem.get(half..)?);
+            (second.strip_prefix('_') == Some(first))
+                .then(|| hip3_coin(first))
+                .flatten()
+        }
         "SPOT" => {
-            let (base, quote) = stem.split_once('_')?;
-            (short() && is_coin_name(base) && is_coin_name(quote))
-                .then(|| (format!("{base}/{quote}"), "spot".to_owned()))
+            if !short() {
+                return None;
+            }
+            // pair<N>: a pair whose tokens are not known, the venue's @<N>
+            if let Some(index) = stem.strip_prefix("pair").filter(|n| is_digits(n, 1..=6)) {
+                return Some((format!("@{index}"), "spot".to_owned()));
+            }
+            let mut parts = stem.split('_');
+            let (base, quote) = (parts.next()?, parts.next()?);
+            if !is_coin_name(base) || !is_coin_name(quote) {
+                return None;
+            }
+            match (parts.next(), parts.next()) {
+                (None, _) => Some((format!("{base}/{quote}"), "spot".to_owned())),
+                // <BASE>_<QUOTE>_<N> where two pairs share the tokens' names: the venue's @<N>
+                (Some(index), None) if is_digits(index, 1..=6) => {
+                    Some((format!("@{index}"), "spot".to_owned()))
+                }
+                _ => None,
+            }
         }
         _ => orderlog_coin(stem),
     }
@@ -332,12 +412,32 @@ pub fn orderlog_stem(coin: &str) -> String {
     coin.replace([':', '@', '/'], "_")
 }
 
-/// [`FileKind::OrderLog`], [`FileKind::L2`] or `None`, from a file name.
-/// [`crate::detect`] tells from the file's first record instead.
+/// The day (`YYYYMMDD`) of a wallet file, `WALLETS_HLC_<YYYYMMDD>.jsonl.lz4`,
+/// or `None`. A day of the order log has one, next to its folders: every
+/// account with a balance at the start of the day, as one LZ4 frame of JSON
+/// lines (not the container of the `.bin.lz4` files; see the format
+/// documentation).
+pub fn parse_wallets_name(name: impl AsRef<Path>) -> Option<u32> {
+    let name = base_name(name.as_ref())?;
+    let digits = name
+        .strip_prefix("WALLETS_HLC_")?
+        .strip_suffix(".jsonl.lz4")?;
+    if is_digits(digits, 8..=8) {
+        digits.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// [`FileKind::OrderLog`], [`FileKind::Wallets`], [`FileKind::L2`] or
+/// `None`, from a file name. [`crate::detect`] tells from the file's first
+/// bytes instead.
 pub fn file_kind(name: impl AsRef<Path>) -> Option<FileKind> {
     let name = name.as_ref();
     if parse_orderlog_name(name).is_some() {
         Some(FileKind::OrderLog)
+    } else if parse_wallets_name(name).is_some() {
+        Some(FileKind::Wallets)
     } else if parse_l2_name(name).is_some() {
         Some(FileKind::L2)
     } else {
@@ -586,5 +686,103 @@ mod tests {
             orderlog_coin("HYPE_USDC"),
             Some(("HYPE/USDC".to_owned(), "spot".to_owned()))
         );
+    }
+
+    #[test]
+    fn rare_names_side_books_clashes_wallets() {
+        // What the converter can write but no published day holds.
+        let rare = [
+            (
+                "HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_side1",
+                "#14811",
+                "outcome",
+            ),
+            ("HIP4/outcome_id4021_side0", "#40210", "outcome"),
+            ("HIP4/Fed-decision_id3600_HIP4_3600", "HIP4:3600", "outcome"),
+            ("HIP4/Fed-decision_id3600_side1_36001", "#36001", "outcome"),
+            ("SPOT/pair412", "@412", "spot"),
+            ("SPOT/HYPE_USDC_232", "@232", "spot"),
+            ("HIP3/xyz_NVDA_xyz_NVDA", "xyz:NVDA", "xyz"),
+            ("PERPS/BTC_BTC", "BTC", "perp"),
+        ];
+        for (path, coin, market) in rare {
+            let parsed = parse_orderlog_name(format!("20261124/{path}_HLC_20261124.bin.lz4"))
+                .unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(
+                (parsed.coin.as_str(), parsed.market.as_str()),
+                (coin, market),
+                "{path}"
+            );
+        }
+        for path in [
+            "HIP4/Fed_id3600_side2",
+            "HIP4/Fed_id3600_x",
+            "HIP4/Fed_id3600_HIP4",
+            "HIP3/xyz_NVDA_abc_NVDA",
+            "PERPS/BTC_ETH",
+            "SPOT/pair",
+            "SPOT/A_B_C",
+        ] {
+            assert_eq!(
+                parse_orderlog_name(format!("20261124/{path}_HLC_20261124.bin.lz4")),
+                None,
+                "{path}"
+            );
+        }
+        let arsenal = parse_orderlog_name(
+            "samples/hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4",
+        )
+        .unwrap();
+        assert_eq!(
+            (arsenal.coin.as_str(), arsenal.day),
+            ("HIP4:1481", 20261124)
+        );
+        assert_eq!(
+            parse_wallets_name("20261124/WALLETS_HLC_20261124.jsonl.lz4"),
+            Some(20261124)
+        );
+        assert_eq!(parse_wallets_name("WALLETS_HLC_2026112.jsonl.lz4"), None);
+        assert_eq!(parse_wallets_name("WALLETS_HLC_20261124.json"), None);
+        assert_eq!(
+            file_kind("WALLETS_HLC_20261124.jsonl.lz4"),
+            Some(FileKind::Wallets)
+        );
+        for (name, symbol, venue) in [
+            (
+                "SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4",
+                "SOLUSDT",
+                "BINANCE_BBO_USDM",
+            ),
+            (
+                "BTCUSD_PERP_BINANCE_BBO_COINM_20261127.bin.lz4",
+                "BTCUSD_PERP",
+                "BINANCE_BBO_COINM",
+            ),
+            (
+                "ETHBTC_BINANCE_BBO_SPOT_20261127.bin.lz4",
+                "ETHBTC",
+                "BINANCE_BBO_SPOT",
+            ),
+            (
+                "SOLUSDT_BINANCE_USDM_20261127.bin.lz4",
+                "SOLUSDT",
+                "BINANCE_USDM",
+            ),
+            (
+                "BTC_HYPERLIQUID_bbo_20261101.bin.lz4",
+                "BTC",
+                "HYPERLIQUID_bbo",
+            ),
+        ] {
+            let parsed = parse_l2_name(name).unwrap();
+            assert_eq!(
+                (parsed.symbol.as_str(), parsed.venue.as_str()),
+                (symbol, venue)
+            );
+        }
+        let mut sorted = L2_VENUES.to_vec();
+        sorted.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        let lengths = |v: &[&str]| v.iter().map(|s| s.len()).collect::<Vec<_>>();
+        assert_eq!(lengths(L2_VENUES), lengths(&sorted), "longest first");
     }
 }

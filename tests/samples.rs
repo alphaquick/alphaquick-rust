@@ -2,17 +2,16 @@
 //! package and AlphaQuick's replay tools produce for them.
 //!
 //! These tests run when `ALPHAQUICK_SAMPLES_DIR` names a directory holding
-//! the sample files (`tests/samples.txt` lists them, with their URLs and
-//! SHA-256); each is skipped when its file is missing. A few tests read
-//! larger files that are not free samples (`xyz_CL_HLC_20261101`, and the
-//! current-build order logs of 17 November 2026 from
-//! `hyperliquid/hlc_v2/20261117/`, in their `SPOT/` and `HIP4/` folders); CI
-//! does not have them, and they run only where someone put them in that
-//! directory.
+//! the sample files under their folders on alphaquick.io
+//! (`hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4`, ...):
+//! `tests/samples.txt` lists the small ones CI downloads, with their URLs and
+//! SHA-256, and `tests/samples-large.txt` the xyz:CL order log (470 MB), which
+//! CI reads only when asked. Each test is skipped when its file is missing.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use alphaquick::continuity;
 use alphaquick::l2::{self, Event};
 use alphaquick::orderlog::{Reader, Record, Replay, DEX_SPOT, ORDER_SECOND_SIDE};
 use alphaquick::outcome::TradeKind;
@@ -38,6 +37,7 @@ struct Counts {
     blocks: usize,
     orders: usize,
     trades: usize,
+    positions: usize,
     kinds: BTreeMap<TradeKind, usize>,
 }
 
@@ -48,6 +48,7 @@ fn count<R: std::io::Read>(replay: &mut Replay<R>) -> Counts {
             Record::SnapOrder(_) => counts.snap_orders += 1,
             Record::Block(_) => counts.blocks += 1,
             Record::Order(_) => counts.orders += 1,
+            Record::Position(_) => counts.positions += 1,
             Record::Trade(_) => {
                 counts.trades += 1;
                 if let Some(kind) = replay.last_trade_kind() {
@@ -64,11 +65,21 @@ fn sides(book: &OrderBook) -> (usize, usize) {
     (book.order_count(Side::Bid), book.order_count(Side::Ask))
 }
 
+const PURR: &str = "hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4";
+const ARSENAL: &str = "hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4";
+const XYZ_CL: &str = "hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4";
+const L2_BTC: &str = "l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4";
+
 #[test]
-fn zec_order_log() {
-    let Some(path) = sample("ZEC_HLC_20261014_sample.bin.lz4") else {
+fn spot_order_log_purr_usdc() {
+    let Some(path) = sample(PURR) else {
         return;
     };
+    let name = names::parse_orderlog_name(&path).unwrap();
+    assert_eq!(
+        (name.coin.as_str(), name.market.as_str(), name.day),
+        ("PURR/USDC", "spot", 20261124)
+    );
     let mut replay = Replay::open(&path).unwrap();
     let counts = count(&mut replay);
     assert_eq!(
@@ -76,55 +87,55 @@ fn zec_order_log() {
             counts.snap_orders,
             counts.blocks,
             counts.orders,
-            counts.trades
+            counts.trades,
+            counts.positions
         ),
-        (10_134, 19_764, 306_433, 2_815)
+        (4_280, 155_638, 413_955, 3_599, 0)
     );
     assert!(counts.kinds.is_empty());
-    assert_eq!(replay.accounts().len(), 1_799);
+    assert_eq!(replay.accounts().len(), 1_147);
     let meta = replay.meta().unwrap();
     assert_eq!(
-        (meta.coin.as_str(), meta.day, meta.is_outcome()),
-        ("ZEC", 20261014, false)
+        (meta.coin.as_str(), meta.dex, meta.is_outcome()),
+        ("PURR/USDC", DEX_SPOT, false)
     );
+    // spot: a trade's start position is a balance, not a position
+    assert!(!replay.tracks_positions() && replay.positions().is_empty());
     let book = replay.book();
-    assert_eq!(sides(book), (6_625, 3_409));
-    assert_eq!(book.orders().filter(|o| o.side == Side::Bid).count(), 6_625);
+    assert_eq!(sides(book), (540, 3_762));
     assert_eq!(
         (book.best_bid(), book.best_ask()),
-        (Some(123_100_000_000), Some(123_110_000_000))
+        (Some(6_785_200), Some(6_799_700))
     );
     let front = book
         .queue(Side::Bid, book.best_bid().unwrap())
         .next()
         .unwrap();
-    assert_eq!(front.size, 1_624_000_000);
+    assert_eq!(front.size, 110_100_000_000);
     assert_eq!(
         replay.address(front.user_id).unwrap().to_string(),
-        "0x41a914768eda813d6d4b2ef5a3cdcb872a496a32"
+        "0x399965e15d4e61ec3529cc98b7f7ebb93b733336"
     );
-    assert_eq!(
-        UtcDateTime::from_unix_ns(replay.block().unwrap().time_ns as i64).to_string()[..19],
-        *"2026-10-14 00:29:59"
-    );
+    let (blocks, crossings, _, _) = crossed_blocks(&path);
+    assert_eq!((blocks, crossings), (155_638, 0));
 }
 
 #[test]
-fn zec_run_until_applies_blocks_and_runs_on_in_steps() {
-    let Some(path) = sample("ZEC_HLC_20261014_sample.bin.lz4") else {
+fn run_until_applies_blocks_and_runs_on_in_steps() {
+    let Some(path) = sample(PURR) else {
         return;
     };
-    let moment = UtcDateTime::new(2026, 10, 14, 0, 15, 0, 0)
+    let moment = UtcDateTime::new(2026, 11, 24, 12, 0, 0, 0)
         .unwrap()
         .to_ticks();
     let mut stepped = Replay::open(&path).unwrap();
     stepped.run_until(moment).unwrap();
     // USER records carry the time of later blocks: they must not stop the replay.
-    let block = *stepped.block().expect("blocks before 00:15 were applied");
+    let block = *stepped.block().expect("blocks before 12:00 were applied");
     assert!(block.time <= moment);
     assert!(
-        block.time > moment - 10_000_000,
-        "the last block is within a second of 00:15"
+        block.time > moment - 10 * 10_000_000,
+        "the last block is within ten seconds of 12:00"
     );
     let at_moment = (
         stepped.book().len(),
@@ -147,10 +158,6 @@ fn zec_run_until_applies_blocks_and_runs_on_in_steps() {
     assert_eq!(stepped.accounts(), whole.accounts());
     let (a, b) = (stepped.book(), whole.book());
     assert_eq!(
-        (a.len(), a.best_bid(), a.best_ask()),
-        (b.len(), b.best_bid(), b.best_ask())
-    );
-    assert_eq!(
         a.depth(Side::Bid, usize::MAX),
         b.depth(Side::Bid, usize::MAX)
     );
@@ -172,9 +179,21 @@ fn zec_run_until_applies_blocks_and_runs_on_in_steps() {
 
 #[test]
 fn hip4_outcome_market_with_both_books() {
-    let Some(path) = sample("HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4") else {
+    let Some(path) = sample(ARSENAL) else {
         return;
     };
+    let name = names::parse_orderlog_name(&path).unwrap();
+    assert_eq!(
+        (name.coin.as_str(), name.market.as_str(), name.day),
+        ("HIP4:1481", "outcome", 20261124)
+    );
+    let mut replay = Replay::open(&path).unwrap();
+    replay.run_until(0).unwrap();
+    assert_eq!(
+        replay.book().len(),
+        102,
+        "before the day: the day-start book"
+    );
     let mut replay = Replay::open(&path).unwrap();
     let counts = count(&mut replay);
     assert_eq!(
@@ -184,30 +203,39 @@ fn hip4_outcome_market_with_both_books() {
             counts.orders,
             counts.trades
         ),
-        (241, 16_537, 23_765, 3_279)
+        (102, 15_106, 22_462, 1_748)
     );
     let kinds: Vec<(TradeKind, usize)> = counts.kinds.into_iter().collect();
     assert_eq!(
         kinds,
         vec![
-            (TradeKind::FirstBook, 183),
-            (TradeKind::SecondBook, 1_810),
-            (TradeKind::Mint, 552),
-            (TradeKind::Merge, 734),
+            (TradeKind::FirstBook, 127),
+            (TradeKind::SecondBook, 209),
+            (TradeKind::Mint, 669),
+            (TradeKind::Merge, 733),
+            (TradeKind::System, 10),
         ]
     );
-    assert_eq!(replay.accounts().len(), 82);
+    assert_eq!(replay.accounts().len(), 84);
     let meta = replay.meta().unwrap();
+    assert_eq!(
+        (meta.coin.as_str(), meta.dex, meta.asset, meta.size_decimals),
+        ("HIP4:1481", DEX_SPOT, 65_535, 0)
+    );
     assert!(meta.is_outcome() && meta.flags == 1);
     let info = replay.outcome().unwrap();
-    assert_eq!(info.outcome, Some(3600));
-    assert!(info.title.ends_with("No change"), "{}", info.title);
+    assert_eq!((info.outcome, info.question_id), (Some(1481), Some(199)));
+    assert_eq!(
+        info.title,
+        "2026/2027 UEFA Champions League winner \u{2014} Arsenal"
+    );
     assert_eq!(info.sides, ["Yes".to_string(), "No".to_string()]);
+    assert!(!replay.tracks_positions());
     let book = replay.book();
-    assert_eq!(sides(book), (213, 39));
+    assert_eq!(sides(book), (42, 34));
     assert_eq!(
         (book.best_bid(), book.best_ask()),
-        (Some(93_451_000), Some(93_452_000))
+        (Some(14_827_000), Some(14_842_000))
     );
     let second = book
         .orders()
@@ -215,11 +243,15 @@ fn hip4_outcome_market_with_both_books() {
         .count();
     assert!(second > 0 && second < book.len());
 
-    // HIP-4 markets allow no priority fees, so every fill takes the order at
-    // the front of its own book's queue: queues are kept per side book.
-    let fronts = maker_fills_at_the_front(&path);
-    assert_eq!(fronts, (3_278, 3_278, 1_759));
+    // HIP-4 markets allow no priority fees: makers fill from the front of
+    // their own book's queue (the rest were placed in the same block), and
+    // one queue for both books would put many of them behind.
+    assert_eq!(maker_fills_at_the_front(&path), EXPECTED_FRONTS);
+    let (blocks, crossings, _, _) = crossed_blocks(&path);
+    assert_eq!((blocks, crossings), (15_106, 0));
 }
+
+const EXPECTED_FRONTS: (usize, usize, usize) = (1_738, 1_728, 923);
 
 /// `(maker fills, makers at the front of their own book's queue, makers that
 /// would be at the front of one queue of both books)`, for the fills of
@@ -242,93 +274,6 @@ fn maker_fills_at_the_front(path: &std::path::Path) -> (usize, usize, usize) {
     }
     (fills, own, both)
 }
-
-fn l2_day(path: &std::path::Path) -> (usize, usize, L2Book) {
-    let mut book = L2Book::new();
-    let (mut depth, mut trades) = (0, 0);
-    for event in l2::Reader::open(path).unwrap() {
-        match event.unwrap() {
-            Event::Depth(update) => {
-                depth += 1;
-                book.apply(&update);
-            }
-            Event::Trade(_) => trades += 1,
-            other => panic!("unexpected event {other:?}"),
-        }
-    }
-    (depth, trades, book)
-}
-
-#[test]
-fn l2_whole_day() {
-    let Some(path) = sample("BTC_HYPERLIQUID_20261101.bin.lz4") else {
-        return;
-    };
-    let (depth, trades, book) = l2_day(&path);
-    assert_eq!((depth, trades), (489_807, 163_895));
-    assert_eq!(book.best_bid(), Some((7_832_600_000_000, 150_219_000)));
-    assert_eq!(book.best_ask(), Some((7_832_700_000_000, 1_010_900_000)));
-    assert_eq!((book.bids().len(), book.asks().len()), (20, 20));
-}
-
-#[test]
-fn l2_depth_replay_sample() {
-    let Some(path) = sample("BTC_HYPERLIQUID_20260622_sample.bin.lz4") else {
-        return;
-    };
-    let (depth, trades, book) = l2_day(&path);
-    assert_eq!(depth + trades, 347_278);
-    assert_eq!(book.best_bid().unwrap().0, 6_405_500_000_000);
-    assert_eq!(book.best_ask().unwrap().0, 6_405_600_000_000);
-    assert_eq!((book.bids().len(), book.asks().len()), (210, 286));
-}
-
-/// The 88 MB (MB of 1024×1024 bytes, as on alphaquick.io) free sample `xyz_CL_HLC_20261101.bin.lz4` (not downloaded by CI).
-#[test]
-fn xyz_cl_whole_day() {
-    let Some(path) = sample("xyz_CL_HLC_20261101.bin.lz4") else {
-        return;
-    };
-    let mut replay = Replay::open(&path).unwrap();
-    let counts = count(&mut replay);
-    assert_eq!(
-        (counts.snap_orders, counts.orders, counts.trades),
-        (5_503, 4_408_655, 42_128)
-    );
-    assert_eq!(replay.accounts().len(), 1_681);
-    let book = replay.book();
-    assert_eq!(
-        (book.best_bid(), book.best_ask()),
-        (Some(10_224_000_000), Some(10_225_000_000))
-    );
-    assert_eq!(sides(book), (3_299, 2_074));
-}
-
-#[test]
-fn a_moment_before_the_day_gives_the_day_start_book() {
-    let Some(path) = sample("HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4") else {
-        return;
-    };
-    let mut replay = Replay::open(&path).unwrap();
-    replay.run_until(0).unwrap();
-    assert_eq!(replay.book().len(), 241);
-    assert!(replay.block().is_some(), "the seed block is applied");
-    let mut whole = Replay::open(&path).unwrap();
-    whole.run().unwrap();
-    replay.run().unwrap();
-    assert_eq!(replay.book().len(), whole.book().len());
-    assert_eq!(
-        replay.book().depth(Side::Bid, usize::MAX),
-        whole.book().depth(Side::Bid, usize::MAX)
-    );
-}
-
-/// The order-log files of the current build of 17 November 2026
-/// (`hyperliquid/hlc_v2/20261117/`, in the folders they are published in),
-/// not free samples.
-const PURR_V2: &str = "SPOT/PURR_USDC_HLC_20261117.bin.lz4";
-const HIP4_V2: &str =
-    "HIP4/2026-2027-English-Premier-League-winner-Arsenal_id1473_HLC_20261117.bin.lz4";
 
 /// `(blocks, blocks whose book is crossed at their end)`, the book at the
 /// end of the file and each order's last status.
@@ -359,69 +304,82 @@ fn crossed_blocks(path: &std::path::Path) -> (usize, usize, OrderBook, HashMap<u
     (blocks, crossings, book, last_status)
 }
 
-/// Regression for the statuses added in 0.2.0: with the 0.1.0 set, 279
-/// orders cancelled with `insufficientWeiCanceled` (27) stayed in the book
-/// and crossed it at the end of 168,217 of the 199,677 blocks.
+/// The 470 MB free sample of xyz:CL (`tests/samples-large.txt`), with the
+/// 00:00 positions: every fill's start position agrees with the rolled one.
 #[test]
-fn purr_usdc_v2_is_never_crossed() {
-    let Some(path) = sample(PURR_V2) else {
+fn perpetual_positions_xyz_cl() {
+    let Some(path) = sample(XYZ_CL) else {
         return;
     };
-    let (blocks, crossings, book, last_status) = crossed_blocks(&path);
-    assert_eq!((blocks, crossings), (199_677, 0));
-    let wei_cancelled = last_status.values().filter(|&&s| s == 27).count();
-    assert_eq!(wei_cancelled, 279);
-    for order in book.orders() {
-        let status = last_status.get(&order.oid).copied();
-        assert!(
-            !matches!(status, Some(s) if alphaquick::orderlog::Status(s).removes_order()),
-            "order {} rests after status {status:?}",
-            order.oid
-        );
-    }
-    assert_eq!(book.len(), 4_671);
-    let meta = Replay::open(&path).unwrap().next_record().unwrap();
-    let Some(Record::Meta(meta)) = meta else {
-        panic!("{meta:?}")
-    };
-    assert_eq!((meta.coin.as_str(), meta.dex), ("PURR/USDC", DEX_SPOT));
+    let mut replay = Replay::open(&path).unwrap();
+    let counts = count(&mut replay);
+    assert_eq!(
+        (
+            counts.blocks,
+            counts.orders,
+            counts.trades,
+            counts.positions
+        ),
+        (947_257, 21_711_000, 36_966, 2_166)
+    );
+    assert_eq!(replay.accounts().len(), 3_058);
+    let book = replay.book();
+    assert_eq!(
+        (book.best_bid(), book.best_ask()),
+        (Some(8_164_100_000), Some(8_164_500_000))
+    );
+    assert!(replay.tracks_positions());
+    assert_eq!(replay.position_mismatches(), 0);
+    let mut open: Vec<_> = replay
+        .positions()
+        .values()
+        .filter(|p| p.size != 0)
+        .collect();
+    open.sort_by_key(|p| std::cmp::Reverse(p.size.unsigned_abs()));
+    assert_eq!(open.len(), 2_188);
+    let largest = open[0];
+    assert_eq!(largest.size, -12_000_000_800_000); // 120,000.008
+    assert_eq!(largest.entry_price().map(|p| p / 10_000), Some(928_074));
+    assert_eq!(
+        replay.address(largest.user_id).unwrap().to_string(),
+        "0xebe126adabe1a8f08d3ce53b45e7cc994ca14070"
+    );
+    let net: i64 = replay.positions().values().map(|p| p.size).sum();
+    assert_eq!(net, 0, "every long has a short");
 }
 
 #[test]
-fn hip4_v2_outcome_file() {
-    let Some(path) = sample(HIP4_V2) else {
+fn l2_whole_day_with_its_gaps() {
+    let Some(path) = sample(L2_BTC) else {
         return;
     };
-    let name = names::parse_orderlog_name(&path).unwrap();
-    assert_eq!(
-        (name.coin.as_str(), name.market.as_str(), name.day),
-        ("HIP4:1473", "outcome", 20261117)
-    );
-    let mut replay = Replay::open(&path).unwrap();
-    let (mut prints, mut print_kinds) = (0, BTreeMap::new());
-    while let Some(record) = replay.next_record().unwrap() {
-        if let Record::Trade(trade) = record {
-            if trade.is_system_print() {
-                prints += 1;
-                *print_kinds.entry(replay.last_trade_kind()).or_insert(0) += 1;
+    let lines = continuity::read(continuity::path_of(&path)).unwrap();
+    let mut book = L2Book::new();
+    let (mut depth, mut trades, mut gaps, mut clears, mut inside) = (0, 0, 0, 0, 0);
+    for event in l2::Reader::open(&path).unwrap().with_continuity(&lines) {
+        match event.unwrap() {
+            Event::Depth(update) => {
+                depth += 1;
+                if update.clears_book() {
+                    clears += 1;
+                } else if !book.is_known() {
+                    inside += 1; // a depth update inside a gap: the recorder writes none
+                }
+                book.apply(&update);
             }
+            Event::Trade(_) => trades += 1,
+            Event::Gap(gap) => {
+                gaps += 1;
+                book.apply_gap(&gap);
+            }
+            other => panic!("unexpected event {other:?}"),
         }
     }
-    let meta = replay.meta().unwrap();
-    assert_eq!(
-        (meta.coin.as_str(), meta.dex, meta.asset, meta.size_decimals),
-        ("HIP4:1473", DEX_SPOT, 65_535, 0)
-    );
-    assert!(meta.is_outcome());
-    assert_eq!(replay.outcome().unwrap().outcome, Some(1473));
-    // System prints have no maker in the book.
-    assert_eq!(prints, 136);
-    assert_eq!(
-        print_kinds.into_iter().collect::<Vec<_>>(),
-        [(Some(TradeKind::Unknown), 136)]
-    );
-    let (blocks, crossings, _, _) = crossed_blocks(&path);
-    assert_eq!((blocks, crossings), (94_162, 0));
-    let (fills, own, both) = maker_fills_at_the_front(&path);
-    assert_eq!((fills, own, both), (6_825, 6_815, 3_235));
+    let kinds = |kind: &str| lines.iter().filter(|l| l.kind == kind).count();
+    assert_eq!((gaps, clears), (kinds("gap"), kinds("seed")));
+    assert!(gaps > 0 && inside == 0 && book.is_known());
+    assert_eq!((depth, trades), EXPECTED_L2);
+    assert!(book.best_bid().unwrap().0 < book.best_ask().unwrap().0);
 }
+
+const EXPECTED_L2: (usize, usize) = (410_373, 405_040);

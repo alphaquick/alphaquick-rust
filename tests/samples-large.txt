@@ -1,0 +1,1 @@
+9af94839ad2389bb87a610d6673a0233233617de0a9ac950f63a1588cfbb3675  hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4  https://alphaquick.io/api/data/samples/hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4

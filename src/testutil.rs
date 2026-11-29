@@ -190,3 +190,45 @@ pub fn outcome(text: &str) -> Vec<u8> {
     out.extend_from_slice(&body);
     out
 }
+
+/// A TRADE with both order ids set and the two accounts' start positions.
+#[allow(clippy::too_many_arguments)]
+pub fn trade_from(
+    taker_side: u8,
+    price: f64,
+    size: f64,
+    maker_oid: u64,
+    taker_oid: u64,
+    maker: u32,
+    taker: u32,
+    maker_pos: f64,
+    taker_pos: f64,
+    time: i64,
+) -> Vec<u8> {
+    let mut out = trade(
+        taker_side, price, size, maker_oid, taker_oid, maker, taker, 3, time,
+    );
+    out.truncate(54);
+    out.extend_from_slice(&scaled(maker_pos).to_le_bytes());
+    out.extend_from_slice(&scaled(taker_pos).to_le_bytes());
+    out
+}
+
+/// A POSITION record.
+pub fn position(
+    user_id: u32,
+    size: f64,
+    entry_notional: f64,
+    margin: u8,
+    leverage: u16,
+) -> Vec<u8> {
+    let mut out = header(23, 52, T0);
+    out.extend_from_slice(&user_id.to_le_bytes());
+    out.extend_from_slice(&[margin, 0]);
+    out.extend_from_slice(&leverage.to_le_bytes());
+    out.extend_from_slice(&scaled(size).to_le_bytes());
+    out.extend_from_slice(&scaled(entry_notional).to_le_bytes());
+    out.extend_from_slice(&scaled(if margin == 1 { -150.0 } else { 0.0 }).to_le_bytes());
+    out.extend_from_slice(&1_795_476_016_227_791_599u64.to_le_bytes());
+    out
+}

@@ -134,7 +134,7 @@ fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 /// ```no_run
 /// use alphaquick::container::Blocks;
 ///
-/// let mut blocks = Blocks::open("BTC_HYPERLIQUID_20261101.bin.lz4")?;
+/// let mut blocks = Blocks::open("BTC_HYPERLIQUID_20261127.bin.lz4")?;
 /// let mut bytes = 0;
 /// while let Some(block) = blocks.next_block()? {
 ///     bytes += block.len();
@@ -336,7 +336,7 @@ impl<'a> Iterator for BlockRecords<'a> {
 /// ```no_run
 /// use alphaquick::container::RawRecords;
 ///
-/// let mut records = RawRecords::open("xyz_CL_HLC_20261101.bin.lz4")?;
+/// let mut records = RawRecords::open("xyz_CL_HLC_20261124.bin.lz4")?;
 /// let mut counts = std::collections::BTreeMap::new();
 /// while let Some(record) = records.next_record()? {
 ///     *counts.entry(record.kind).or_insert(0u64) += 1;

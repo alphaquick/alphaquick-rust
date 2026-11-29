@@ -1,6 +1,68 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.3.0 (2026-11-29)
+
+For the order-log files published from 29 November 2026 (positions at 00:00
+in every perpetual market's file, a wallet file per day) and the free samples
+of 24 and 27 November 2026.
+
+### Order log
+
+- **Positions.** New record `Record::Position` (kind 23, `KIND_POSITION`,
+  `POSITION_LEN` 52): an account's position at 00:00 in a perpetual market's
+  file, with `user_id`, `margin` (`MARGIN_CROSS`, `MARGIN_ISOLATED`,
+  `MARGIN_UNKNOWN`), `leverage`, `size`, `entry_notional`, `iso_raw_usd`,
+  `setting_ns`, `entry_price()` and `is_isolated()`. `Replay` follows every
+  position through the day in `PERPS` and `HIP3` files: `positions()`,
+  `position(user_id)`, `position_mismatches()`, `tracks_positions()`. Each
+  `AccountPosition` has `size`, `entry_price()`, `entry_notional()`,
+  `realized`, `unrealized(mark)`, `start_unrealized(mark)`,
+  `day_pnl(mark, start_mark)`, `start_size`, `start_entry_notional`,
+  `margin`, `leverage`, `fills` and `entry_known`; `position_fill` is the
+  exchange's entry rule. On the free xyz:CL sample of 24 November 2026 every
+  fill's start position agrees with the rolled one, and 2,188 positions are
+  open at the end. Spot and HIP-4 files are not rolled: their start
+  positions are token balances. `OrderBook::mid()`.
+- **System prints** have their own trade kind, `TradeKind::System` (0.2.0:
+  `Unknown`); `TradeKind::ALL` has six kinds.
+- **Order types** 6 `TRAILING_STOP_MARKET`, 7 `TRAILING_STOP_LIMIT` and
+  8 `VAULT_CLOSE`, with their names.
+- **Names of the published layout**: one folder per market type in each day,
+  `PERPS/BTC_…`, `HIP3/xyz_CL_…`, `SPOT/PURR_USDC_…` and
+  `HIP4/<title>_id<outcome id>_…`. `parse_orderlog_name` lets the folder
+  decide the type (new: `orderlog_coin_in(folder, stem)`,
+  `ORDERLOG_FOLDERS`); `<title>_id<N>` is the outcome `HIP4:<N>` and may be
+  longer than 80 characters (titles are never shortened); `outcome_id<N>`
+  is a market without a title; `<title>_id<N>_side<S>` is one side's book
+  (`#<10N+S>`); `SPOT/pair<N>` and a venue id after a name two markets
+  share (`SPOT/HYPE_USDC_232`) read as `@<N>`. Spot files read as their
+  tokens (`PURR/USDC`, `HYPE/USDC`). Names of the earlier layout read as
+  before.
+- **Wallet file**: `names::parse_wallets_name` reads
+  `WALLETS_HLC_<YYYYMMDD>.jsonl.lz4`, `names::file_kind` and `detect` give
+  `FileKind::Wallets` for it (`LZ4_FRAME_MAGIC`), and the optional feature
+  `wallets` adds `wallets::Reader` (the meta line, then one JSON line per
+  account).
+
+### L2
+
+- Venue codes from 26 November 2026: `BINANCE_BBO_USDM`,
+  `BINANCE_BBO_COINM`, `BINANCE_BBO_SPOT` and `HYPERLIQUID_BBO`, longest
+  first (`HYPERLIQUID_bbo`, not a published code, is still read).
+
+### Samples, tests and examples
+
+- The sample tests read the free samples of 24 November 2026 (PURR/USDC
+  spot, the Arsenal HIP-4 market, xyz:CL with positions) and of 27 November
+  2026 (Hyperliquid BTC L2 with gaps in its continuity file), under their
+  folders; `tests/samples.txt` holds the small ones CI downloads,
+  `tests/samples-large.txt` the xyz:CL file. The first-build ZEC sample and
+  the 1 November and 23 October files are no longer used.
+- New examples: `hip4` (a HIP-4 market's description, both books as one
+  ladder, the chance, trades by kind) and `positions` (the largest
+  positions at a moment). `info` prints the positions of a perpetual file.
+
+## 0.2.0 (2026-11-25)
 
 Changes to follow the current build of the order log (`hyperliquid/hlc_v2/`)
 and the L2 recorder used from 26 November 2026.
@@ -33,17 +95,8 @@ and the L2 recorder used from 26 November 2026.
 - Docs: META dex (`DEX_SPOT`, 254, for spot and HIP-4), asset 65535 and coin
   `HIP4:<id>` in HIP-4 files; BLOCK local time equals the block time (no time
   of receipt is published); the 400 ms limit of queue order (priority fees).
-- Names of the published layout: one folder per market type in each day,
-  `PERPS/BTC_…`, `HIP3/xyz_NVDA_…`, `SPOT/HYPE_USDC_…` and
-  `HIP4/<title>_id<outcome id>_…`. `parse_orderlog_name` lets the folder
-  decide the type (new: `orderlog_coin_in(folder, stem)`,
-  `ORDERLOG_FOLDERS`); a bare `<title>_id<N>` is the outcome `HIP4:<N>` and
-  may be longer than 80 characters (titles are never shortened);
-  `SPOT/HYPE_USDC` reads `HYPE/USDC` (the venue's `@107` is in META and
-  `INSTRUMENTS_HLC_<day>.json`). Names of the earlier, unpublished layout
-  (`_107`, `HIP4_<id>[_<short name>]`, `#<id><side>`) read as before, and
-  `HIP4_<id>` without a short name is an outcome market (0.1.0 read it as a
-  spot pair).
+- Names: `HIP4_<id>` without a short name is an outcome market (0.1.0 read
+  it as a spot pair); outcome files live in `<day>/hip4/`.
 
 ### L2
 
@@ -58,7 +111,7 @@ and the L2 recorder used from 26 November 2026.
 - `book_at` stops at the first depth update after the moment; a trade
   stamped later no longer ends the rebuild early. New `Reader::book_at`, to
   use it with a continuity file.
-- Names: the venue `HYPERLIQUID_BBO` (`BTC_HYPERLIQUID_BBO_…` was read as
+- Names: the venue `HYPERLIQUID_bbo` (`BTC_HYPERLIQUID_bbo_…` was read as
   the instrument `BTC_HYPERLIQUID` on a venue `bbo`).
 - Docs: the trade id is the recorder's number of the trade in the file, not
   the venue's id, and restarts after a recorder restart in files up to
@@ -71,7 +124,7 @@ and the L2 recorder used from 26 November 2026.
   says when the moment is in a gap; for an outcome market it lists the
   queue of each side's book.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-11-23)
 
 First version.
 

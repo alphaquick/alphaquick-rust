@@ -45,6 +45,10 @@ fn info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     match kind {
         FileKind::L2 => l2_info(path),
         FileKind::OrderLog => orderlog_info(path),
+        FileKind::Wallets => Err("a wallet file (WALLETS_HLC_<day>.jsonl.lz4) is one LZ4 frame of JSON \
+                                  lines, not a .bin.lz4 data file: read it with alphaquick::wallets \
+                                  (feature \"wallets\")"
+            .into()),
         _ => Err("a kind of file this example does not know".into()),
     }
 }
@@ -121,9 +125,11 @@ fn orderlog_info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut kinds: BTreeMap<TradeKind, u64> = BTreeMap::new();
     let mut first_block = None;
     let mut system_prints = 0u64;
+    let mut positions = 0u64;
     while let Some(record) = replay.next_record()? {
         match record {
             Record::SnapOrder(_) => snaps += 1,
+            Record::Position(_) => positions += 1,
             Record::Block(block) => {
                 blocks += 1;
                 first_block.get_or_insert(block);
@@ -200,6 +206,14 @@ fn orderlog_info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .map(|k| format!("{k} {}", kinds.get(k).copied().unwrap_or(0)))
             .collect();
         println!("trades: {}", kinds.join(", "));
+    }
+    if replay.tracks_positions() {
+        let open = replay.positions().values().filter(|p| p.size != 0).count();
+        println!(
+            "positions: {positions} at 00:00 UTC, {open} open at the end; fills whose start \
+             position differs from the rebuilt one: {}",
+            replay.position_mismatches()
+        );
     }
     let book = replay.book();
     println!(

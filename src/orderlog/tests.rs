@@ -557,6 +557,8 @@ fn outcome_capture() -> Vec<u8> {
                 trade(ASK, 0.60, 1.0, 1, 97, 1, 2, 3, B2),
                 // no maker id: unknown
                 trade(BID, 0.70, 1.0, 3, 98, 2, 1, TRADE_TAKER_OID, B2),
+                // a system print (an outcome action against a system account)
+                trade(BID, 0.70, 1.0, 0, 99, 2, 1, TRADE_TAKER_OID | (3 << 3), B2),
             ]
             .concat(),
         ],
@@ -576,8 +578,12 @@ fn trade_kinds_of_an_outcome_market() {
     }
     assert_eq!(
         kinds,
-        vec![FirstBook, Mint, Merge, SecondBook, Unknown, FirstBook, Mint, Unknown, Unknown]
+        vec![
+            FirstBook, Mint, Merge, SecondBook, Unknown, FirstBook, Mint, Unknown, Unknown, System
+        ]
     );
+    // balances, not positions
+    assert!(!replay.tracks_positions() && replay.positions().is_empty());
     assert!(replay.is_outcome() && replay.meta().unwrap().is_outcome());
     let info = replay.outcome().unwrap();
     assert_eq!(
@@ -722,4 +728,176 @@ fn outcome_queues_are_kept_per_side_book() {
     assert!(book.get(4).unwrap().on_second_book() && !book.get(3).unwrap().on_second_book());
     // The level itself is both books together.
     assert_eq!(book.depth(Side::Bid, 1), vec![level(40_000_000, 10 * P, 4)]);
+}
+
+/// Account 1 long 2 at 100, account 2 short 2 at 100 at 00:00; then fills.
+fn perp_capture(with_positions: bool) -> Vec<u8> {
+    let seed = if with_positions {
+        [
+            position(1, 2.0, 200.0, 1, 5),
+            position(2, -2.0, 200.0, 0, 20),
+        ]
+        .concat()
+    } else {
+        Vec::new()
+    };
+    container(
+        &[
+            meta("BTC", 0),
+            [
+                user(1, 0xAA, T0),
+                user(2, 0xBB, T0),
+                user(3, 0xCC, T0),
+                block(499, T0 - 500_000), // the block the day starts from
+                snap(10, ASK, 110.0, 5.0, 3, 0),
+                seed,
+            ]
+            .concat(),
+            // 3 sells 1 to 1 at 110: 1 adds (long 3, entry notional 310)
+            [
+                block(500, B1),
+                trade_from(BID, 110.0, 1.0, 10, 20, 3, 1, 0.0, 2.0, B1),
+            ]
+            .concat(),
+            // 1 sells 1.5 to 2 at 120: 1 reduces (long 1.5), 2 reduces (short 0.5)
+            [
+                block(501, B2),
+                trade_from(ASK, 120.0, 1.5, 30, 21, 2, 1, -2.0, 3.0, B2),
+            ]
+            .concat(),
+            [
+                block(502, B3),
+                // 2 buys 1 from 3 at 90: 2 flips to long 0.5 at 90
+                trade_from(BID, 90.0, 1.0, 10, 22, 3, 2, -1.0, -0.5, B3),
+                // a start position that disagrees: counted, and the account goes on from it
+                trade_from(BID, 90.0, 1.0, 10, 23, 3, 1, -2.0, 9.0, B3),
+            ]
+            .concat(),
+        ],
+        true,
+    )
+}
+
+#[test]
+fn position_records_come_back_typed() {
+    let positions: Vec<Position> = records(&perp_capture(true))
+        .into_iter()
+        .filter_map(|r| match r {
+            Record::Position(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let first = positions[0];
+    assert_eq!(
+        (
+            first.user_id,
+            first.margin,
+            first.leverage,
+            first.size,
+            first.entry_notional
+        ),
+        (1, MARGIN_ISOLATED, 5, 2 * P, 200 * P)
+    );
+    assert_eq!(
+        (first.iso_raw_usd, first.setting_ns, first.entry_price()),
+        (-150 * P, 1_795_476_016_227_791_599, Some(100 * P))
+    );
+    assert!(first.is_isolated() && !positions[1].is_isolated());
+    assert_eq!(Record::Position(first).kind(), KIND_POSITION);
+}
+
+#[test]
+fn positions_follow_the_fills() {
+    let mut replay = Replay::new(Cursor::new(perp_capture(true)));
+    replay.run_until(T0).unwrap();
+    assert!(replay.tracks_positions());
+    let mut ids: Vec<u32> = replay.positions().keys().copied().collect();
+    ids.sort();
+    assert_eq!(ids, vec![1, 2]);
+    replay.run_until(B1).unwrap();
+    let one = replay.position(1).unwrap();
+    assert_eq!(
+        (
+            one.size,
+            one.entry_notional(),
+            one.entry_price(),
+            one.realized
+        ),
+        (3 * P, 310 * P, Some(10_333_333_333), 0)
+    );
+    replay.run_until(B2).unwrap();
+    let one = replay.position(1).unwrap();
+    assert_eq!(
+        (one.size, one.entry_notional(), one.realized),
+        (150_000_000, 155 * P, 25 * P)
+    );
+    let two = replay.position(2).unwrap();
+    assert_eq!(
+        (two.size, two.entry_notional(), two.realized),
+        (-P / 2, 50 * P, -30 * P)
+    );
+    replay.run().unwrap();
+    let two = replay.position(2).unwrap();
+    assert_eq!(
+        (
+            two.size,
+            two.entry_notional(),
+            two.entry_price(),
+            two.realized
+        ),
+        (P / 2, 45 * P, Some(90 * P), -25 * P)
+    );
+    assert_eq!(two.unrealized(100 * P), Some(5 * P));
+    assert_eq!(two.day_pnl(100 * P, 100 * P), Some(-20 * P));
+    let three = replay.position(3).unwrap();
+    assert_eq!(
+        (three.size, three.start_size, three.fills, three.margin),
+        (-3 * P, 0, 3, MARGIN_UNKNOWN)
+    );
+    assert_eq!(replay.position_mismatches(), 1);
+    let one = replay.position(1).unwrap();
+    assert_eq!(
+        (one.size, one.entry_known, one.entry_price()),
+        (10 * P, false, None)
+    );
+    assert!(replay.position(99).is_none());
+}
+
+#[test]
+fn positions_without_position_records() {
+    let mut replay = Replay::new(Cursor::new(perp_capture(false)));
+    replay.run_until(B1).unwrap();
+    let one = replay.position(1).unwrap();
+    assert_eq!(
+        (one.size, one.start_size, one.entry_known, one.entry_price()),
+        (3 * P, 2 * P, false, None)
+    );
+    assert_eq!(replay.position_mismatches(), 0);
+    replay.run_until(B3).unwrap();
+    let two = replay.position(2).unwrap();
+    assert!(two.entry_known && two.entry_price() == Some(90 * P));
+}
+
+#[test]
+fn order_types_6_to_8_are_read() {
+    let data = container(
+        &[
+            meta("BTC", 0),
+            [
+                block(1, B1),
+                order_with(1, 5, ASK, 1.0, 0.0, 1, 3, 8, 1, B1),
+            ]
+            .concat(),
+        ],
+        true,
+    );
+    let order = records(&data)
+        .into_iter()
+        .find_map(|r| match r {
+            Record::Order(o) => Some(o),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(order.order_type, OrderType::VAULT_CLOSE);
+    assert_eq!(order.order_type.to_string(), "Vault Close");
 }

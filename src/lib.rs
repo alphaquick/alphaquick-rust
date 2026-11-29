@@ -11,7 +11,8 @@
 //! * **Hyperliquid order log** (`<YYYYMMDD>/<TYPE>/<NAME>_HLC_<YYYYMMDD>.bin.lz4`,
 //!   TYPE one of `PERPS`, `HIP3`, `SPOT`, `HIP4`; see [`names`]): every order
 //!   and every trade of one Hyperliquid instrument for a day, with accounts
-//!   and queue positions (Level 3). Read the records with
+//!   and queue positions (Level 3), and in a perpetual market's file every
+//!   account's position. Read the records with
 //!   [`orderlog::Reader`], or let a [`Replay`] keep the order-level
 //!   [`OrderBook`] up to date as it reads.
 //!
@@ -28,7 +29,7 @@
 //! use alphaquick::l2::{self, Event};
 //! use alphaquick::{continuity, L2Book};
 //!
-//! let data = "BTC_HYPERLIQUID_20261126.bin.lz4";
+//! let data = "BTC_HYPERLIQUID_20261127.bin.lz4";
 //! let lines = continuity::read(continuity::path_of(data))?;
 //! let mut book = L2Book::new();
 //! let mut trades = 0;
@@ -47,15 +48,15 @@
 //! # Ok::<(), alphaquick::Error>(())
 //! ```
 //!
-//! An order-log file: the order book at 00:15 UTC, and the queue at the best bid.
+//! An order-log file: the order book at 12:00 UTC, and the queue at the best bid.
 //!
 //! ```no_run
 //! use alphaquick::time::{UtcDateTime, TICKS_PER_SECOND};
 //! use alphaquick::{Replay, Side};
 //!
-//! let mut replay = Replay::open("ZEC_HLC_20261014_sample.bin.lz4")?;
-//! let day = UtcDateTime::from_yyyymmdd(20261014).unwrap().to_ticks();
-//! replay.run_until(day + 15 * 60 * TICKS_PER_SECOND)?;
+//! let mut replay = Replay::open("SPOT/PURR_USDC_HLC_20261124.bin.lz4")?;
+//! let day = UtcDateTime::from_yyyymmdd(20261124).unwrap().to_ticks();
+//! replay.run_until(day + 12 * 3600 * TICKS_PER_SECOND)?;
 //!
 //! let book = replay.book();
 //! if let Some(best) = book.best_bid() {
@@ -65,6 +66,19 @@
 //!     }
 //! }
 //! replay.run()?; // on to the end of the file
+//! # Ok::<(), alphaquick::Error>(())
+//! ```
+//!
+//! A perpetual market's file also gives every account's position at any
+//! moment ([`Replay::positions`]), from its POSITION records at 00:00:
+//!
+//! ```no_run
+//! use alphaquick::Replay;
+//!
+//! let mut replay = Replay::open("HIP3/xyz_CL_HLC_20261124.bin.lz4")?;
+//! replay.run()?;
+//! let open = replay.positions().values().filter(|p| p.size != 0).count();
+//! println!("{open} positions open, mid {:?}", replay.book().mid());
 //! # Ok::<(), alphaquick::Error>(())
 //! ```
 //!
@@ -83,6 +97,8 @@ pub mod names;
 pub mod orderlog;
 pub mod outcome;
 pub mod time;
+#[cfg(feature = "wallets")]
+pub mod wallets;
 
 #[cfg(test)]
 mod testutil;
@@ -102,6 +118,9 @@ pub use error::{Error, Result};
 pub use l2::L2Book;
 pub use orderlog::{OrderBook, Replay};
 pub use time::{SCALE, TICKS_AT_UNIX_EPOCH};
+
+/// The first four bytes of an LZ4 frame, as a wallet file starts.
+pub const LZ4_FRAME_MAGIC: [u8; 4] = [0x04, 0x22, 0x4d, 0x18];
 
 /// A side of the book: bid (buy) or ask (sell).
 ///
@@ -165,17 +184,25 @@ pub enum FileKind {
     L2,
     /// Hyperliquid order log.
     OrderLog,
+    /// The wallet file of an order-log day (`WALLETS_HLC_<YYYYMMDD>.jsonl.lz4`):
+    /// one LZ4 frame of JSON lines, not this crate's container.
+    Wallets,
 }
 
 /// Which dataset a file holds, from its first record; `None` for a file
 /// without records.
 ///
 /// An order-log file starts with its META record (kind 16), an L2 file with
-/// a depth update or a trade (kind 0 or 1). Any other first record is a
-/// [`Error::Format`]. To tell from the file name alone, use
-/// [`names::file_kind`].
-pub fn detect<R: Read>(reader: R) -> Result<Option<FileKind>> {
-    let mut records = container::RawRecords::new(reader);
+/// a depth update or a trade (kind 0 or 1); a wallet file is an LZ4 frame
+/// ([`FileKind::Wallets`]). Any other first record is a [`Error::Format`].
+/// To tell from the file name alone, use [`names::file_kind`].
+pub fn detect<R: Read>(mut reader: R) -> Result<Option<FileKind>> {
+    let mut head = Vec::with_capacity(4);
+    (&mut reader).take(4).read_to_end(&mut head)?;
+    if head == LZ4_FRAME_MAGIC {
+        return Ok(Some(FileKind::Wallets));
+    }
+    let mut records = container::RawRecords::new(std::io::Cursor::new(head).chain(reader));
     match records.next_record()? {
         None => Ok(None),
         Some(record) => match record.kind {
@@ -202,6 +229,8 @@ mod tests {
         assert_eq!(detect(&b""[..]).unwrap(), None);
         let odd = container(&[unknown(42, T0)], true);
         assert!(matches!(detect(&odd[..]), Err(Error::Format(_))));
+        let wallets = [0x04, 0x22, 0x4d, 0x18, 0x64, 0x40, 0xa7];
+        assert_eq!(detect(&wallets[..]).unwrap(), Some(FileKind::Wallets));
     }
 
     #[test]

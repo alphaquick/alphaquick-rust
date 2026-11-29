@@ -1,6 +1,6 @@
 [package]
 name = "alphaquick"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.81"
 description = "Read AlphaQuick market data files: L2 depth & trades and the Hyperliquid order log (.bin.lz4)."
@@ -13,8 +13,16 @@ categories = ["parser-implementations", "finance"]
 exclude = [".github/"]
 
 [dependencies]
-# Only the raw LZ4 block decoder is needed, in safe Rust and without allocation.
+# By default only the raw LZ4 block decoder is needed, in safe Rust and without allocation.
 lz4_flex = { version = "0.14", default-features = false, features = ["safe-decode"] }
+
+[features]
+# The wallet file of an order-log day (an LZ4 frame of JSON lines): alphaquick::wallets.
+# Adds lz4_flex's frame decoder (and its twox-hash checksum).
+wallets = ["lz4_flex/frame"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [profile.release]
 codegen-units = 1

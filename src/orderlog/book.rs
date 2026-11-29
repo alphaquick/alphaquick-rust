@@ -358,6 +358,12 @@ impl OrderBook {
         self.levels(Side::Ask).next().map(|l| l.price)
     }
 
+    /// The mid price ×10⁸ (rounded down), or `None` unless both sides have orders.
+    pub fn mid(&self) -> Option<i64> {
+        let (bid, ask) = (self.best_bid()?, self.best_ask()?);
+        i64::try_from((i128::from(bid) + i128::from(ask)).div_euclid(2)).ok()
+    }
+
     /// The price levels of one side from the best price outwards, with their
     /// total size and the number of orders with a size above 0. Prices whose
     /// orders all have size 0 are left out.

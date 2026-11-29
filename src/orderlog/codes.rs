@@ -293,7 +293,17 @@ impl OrderType {
     pub const TAKE_PROFIT_MARKET: OrderType = OrderType(4);
     /// Take Profit Limit.
     pub const TAKE_PROFIT_LIMIT: OrderType = OrderType(5);
-    /// An order type the format has no code for.
+    /// Trailing Stop Market: a stop whose trigger follows the price; once
+    /// triggered it behaves like [`OrderType::STOP_MARKET`].
+    pub const TRAILING_STOP_MARKET: OrderType = OrderType(6);
+    /// Trailing Stop Limit: a stop limit whose trigger follows the price;
+    /// once triggered it behaves like [`OrderType::STOP_LIMIT`].
+    pub const TRAILING_STOP_LIMIT: OrderType = OrderType(7);
+    /// Vault Close: the exchange closing an account's position as it leaves
+    /// a vault, a reduce-only Ioc order that never rests.
+    pub const VAULT_CLOSE: OrderType = OrderType(8);
+    /// An order type the format has no code for, only ever on orders that
+    /// cannot rest or trigger (such as Spot Dust Conversion).
     pub const OTHER: OrderType = OrderType(255);
 
     /// The raw code.
@@ -310,6 +320,9 @@ impl OrderType {
             3 => "Stop Limit",
             4 => "Take Profit Market",
             5 => "Take Profit Limit",
+            6 => "Trailing Stop Market",
+            7 => "Trailing Stop Limit",
+            8 => "Vault Close",
             255 => "other",
             _ => return None,
         })
@@ -382,5 +395,15 @@ mod tests {
         assert_eq!(Tif(9).to_string(), "tif 9");
         assert_eq!(OrderType::STOP_LIMIT.to_string(), "Stop Limit");
         assert_eq!(OrderType(9).code(), 9);
+        assert_eq!(OrderType(9).name(), None);
+        assert_eq!(
+            OrderType::TRAILING_STOP_MARKET.to_string(),
+            "Trailing Stop Market"
+        );
+        assert_eq!(
+            OrderType::TRAILING_STOP_LIMIT.name(),
+            Some("Trailing Stop Limit")
+        );
+        assert_eq!(OrderType::VAULT_CLOSE.code(), 8);
     }
 }

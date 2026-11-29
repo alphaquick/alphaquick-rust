@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use super::{Address, Block, Meta, OrderBook, Reader, Record, Trade};
+use super::{AccountPosition, Address, Block, Meta, OrderBook, Reader, Record, Trade, DEX_SPOT};
 use crate::error::Result;
 use crate::outcome::{trade_kind, OutcomeInfo, TradeKind};
 
@@ -26,7 +26,7 @@ use crate::outcome::{trade_kind, OutcomeInfo, TradeKind};
 /// use alphaquick::orderlog::{Record, Replay};
 /// use alphaquick::outcome::TradeKind;
 ///
-/// let mut replay = Replay::open("HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4")?;
+/// let mut replay = Replay::open("2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4")?;
 /// let mut mints = 0;
 /// while let Some(record) = replay.next_record()? {
 ///     if let Record::Trade(_) = record {
@@ -36,6 +36,32 @@ use crate::outcome::{trade_kind, OutcomeInfo, TradeKind};
 ///     }
 /// }
 /// println!("{mints} mints");
+/// # Ok::<(), alphaquick::Error>(())
+/// ```
+///
+/// ## Positions
+///
+/// In a perpetual market's file (`PERPS`, `HIP3`: META `dex` not 254) the
+/// replay also follows every account's position ([`Replay::positions`]): it
+/// starts from the POSITION records at 00:00 and applies every fill, system
+/// prints too, with the exchange's entry rule ([`super::position_fill`]).
+/// Each TRADE carries both accounts' position before it; a disagreement
+/// with the rebuilt position is counted ([`Replay::position_mismatches`], 0
+/// on every published file) and the account goes on from the trade's figure
+/// with its entry not known. In spot and HIP-4 files a trade's start position
+/// is a token balance, not a position, and nothing is followed.
+///
+/// ```no_run
+/// use alphaquick::orderlog::Replay;
+///
+/// let mut replay = Replay::open("xyz_CL_HLC_20261124.bin.lz4")?;
+/// replay.run()?;
+/// let mid = replay.book().mid().unwrap_or(0);
+/// let mut open: Vec<_> = replay.positions().values().filter(|p| p.size != 0).collect();
+/// open.sort_by_key(|p| std::cmp::Reverse(p.size.unsigned_abs()));
+/// for p in open.iter().take(3) {
+///     println!("{} {:?} {:?} {:?}", p.size, p.entry_price(), p.unrealized(mid), replay.address(p.user_id));
+/// }
 /// # Ok::<(), alphaquick::Error>(())
 /// ```
 ///
@@ -63,6 +89,11 @@ pub struct Replay<R> {
     pending: Option<Record>,
     /// Order id → flags of the orders removed in the current block.
     removed_in_block: HashMap<u64, u8>,
+    positions: HashMap<u32, AccountPosition>,
+    position_mismatches: u64,
+    tracks_positions: bool,
+    /// The file has POSITION records.
+    seeded: bool,
 }
 
 impl Replay<BufReader<File>> {
@@ -91,6 +122,10 @@ impl<R: Read> Replay<R> {
             outcome_file: false,
             pending: None,
             removed_in_block: HashMap::new(),
+            positions: HashMap::new(),
+            position_mismatches: 0,
+            tracks_positions: false,
+            seeded: false,
         }
     }
 
@@ -161,6 +196,8 @@ impl<R: Read> Replay<R> {
                 if self.outcome_file {
                     let maker = self.maker_flags(trade);
                     self.last_trade_kind = Some(trade_kind(trade.flags, trade.taker_side, maker));
+                } else if self.tracks_positions {
+                    self.fill_positions(trade);
                 }
                 self.book.apply_trade(trade);
             }
@@ -174,9 +211,58 @@ impl<R: Read> Replay<R> {
             }
             Record::Meta(meta) => {
                 self.outcome_file = meta.is_outcome();
+                self.tracks_positions = meta.dex != DEX_SPOT && !self.outcome_file;
                 self.meta = Some(meta.clone());
             }
             Record::Outcome(outcome) => self.outcome = Some(outcome.info()),
+            Record::Position(position) => {
+                if self.tracks_positions {
+                    self.seeded = true;
+                    self.positions.insert(
+                        position.user_id,
+                        AccountPosition::new(
+                            position.user_id,
+                            position.size,
+                            position.entry_notional,
+                            position.margin,
+                            position.leverage,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    fn fill_positions(&mut self, trade: &Trade) {
+        let taker_buys = trade.taker_side.is_bid();
+        let same = trade.maker_user_id == trade.taker_user_id;
+        let sides = [
+            (trade.maker_user_id, trade.maker_position, !taker_buys),
+            (trade.taker_user_id, trade.taker_position, taker_buys),
+        ];
+        for (second, (user_id, start, buys)) in sides.into_iter().enumerate() {
+            let seeded = self.seeded;
+            let position = self.positions.entry(user_id).or_insert_with(|| {
+                let mut fresh = AccountPosition::flat(user_id);
+                if start != 0 && !seeded {
+                    // a file without POSITION records: the position before
+                    // the first fill is known, its entry is not
+                    fresh.reset_to(start);
+                    fresh.start_size = start;
+                }
+                fresh
+            });
+            // both start positions are from before the trade
+            let start = if second == 1 && same {
+                position.size
+            } else {
+                start
+            };
+            if position.size != start {
+                self.position_mismatches += 1;
+                position.reset_to(start);
+            }
+            position.fill(if buys { trade.size } else { -trade.size }, trade.price);
         }
     }
 
@@ -228,6 +314,31 @@ impl<R> Replay<R> {
         self.accounts.get(&user_id).copied()
     }
 
+    /// Perpetual files: every account with a POSITION record or a fill so
+    /// far, account id → position (flat ones included: they keep their
+    /// realized PnL). Empty in spot and HIP-4 files.
+    pub fn positions(&self) -> &HashMap<u32, AccountPosition> {
+        &self.positions
+    }
+
+    /// One account's position (perpetual files), or `None` when it has
+    /// neither a POSITION record nor a fill yet.
+    pub fn position(&self, user_id: u32) -> Option<&AccountPosition> {
+        self.positions.get(&user_id)
+    }
+
+    /// Fills whose start position differed from the rebuilt one (0 on every
+    /// published file).
+    pub fn position_mismatches(&self) -> u64 {
+        self.position_mismatches
+    }
+
+    /// `true` once a META record says the file is a perpetual market's
+    /// (dex not 254, not an outcome market), whose positions are followed.
+    pub fn tracks_positions(&self) -> bool {
+        self.tracks_positions
+    }
+
     /// The current block: the last BLOCK record applied.
     pub fn block(&self) -> Option<&Block> {
         self.block.as_ref()
@@ -235,8 +346,8 @@ impl<R> Replay<R> {
 
     /// What the last trade applied did, in an outcome file with both books;
     /// `None` in other files and before the first trade. A system print
-    /// ([`Trade::is_system_print`]: a settlement or an outcome action) has
-    /// no maker in the book, so it is [`TradeKind::Unknown`].
+    /// ([`Trade::is_system_print`]: a settlement or an outcome action) is
+    /// [`TradeKind::System`].
     pub fn last_trade_kind(&self) -> Option<TradeKind> {
         self.last_trade_kind
     }

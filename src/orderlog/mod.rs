@@ -2,9 +2,10 @@
 //!
 //! A file holds, in order: a [`Meta`] record (what the file is); for a HIP-4
 //! outcome market with both books, an [`Outcome`] record; the resting book at
-//! 00:00 UTC as [`SnapOrder`] records in queue order; then each block of the
-//! day: a [`Block`] record followed by that block's [`Order`] events and
-//! [`Trade`]s. [`User`] records name each account before its first use.
+//! 00:00 UTC as [`SnapOrder`] records in queue order; in a perpetual market's
+//! file, every account's position at 00:00 as [`Position`] records; then
+//! each block of the day: a [`Block`] record followed by that block's
+//! [`Order`] events and [`Trade`]s. [`User`] records name each account before its first use.
 //! Record kinds 0 and 1 (an aggregated L2 view some files carry, read with
 //! [`crate::l2::Reader`]) and unknown kinds are skipped by [`Reader`].
 //!
@@ -19,12 +20,13 @@
 //! [`OrderBook::apply`] do.
 //!
 //! [`Replay`] reads the records and keeps the order-level [`OrderBook`] up to
-//! date, with the format's rules:
+//! date, with the format's rules, and in a perpetual market's file every
+//! account's position ([`Replay::positions`]):
 //!
 //! ```no_run
 //! use alphaquick::orderlog::{Record, Replay};
 //!
-//! let mut replay = Replay::open("xyz_CL_HLC_20261101.bin.lz4")?;
+//! let mut replay = Replay::open("xyz_CL_HLC_20261124.bin.lz4")?;
 //! let mut trades = 0;
 //! while let Some(record) = replay.next_record()? {
 //!     // `record` has been applied: the book is as it stands after it.
@@ -34,6 +36,8 @@
 //! }
 //! let book = replay.book();
 //! println!("{trades} trades, best bid {:?}, best ask {:?}", book.best_bid(), book.best_ask());
+//! let open = replay.positions().values().filter(|p| p.size != 0).count();
+//! println!("{open} positions open at the end");
 //! # Ok::<(), alphaquick::Error>(())
 //! ```
 //!
@@ -41,6 +45,7 @@
 
 mod book;
 mod codes;
+mod positions;
 mod replay;
 
 use std::fmt;
@@ -55,6 +60,7 @@ use crate::Side;
 
 pub use book::{OrderBook, PriceLevel, RestingOrder};
 pub use codes::{OrderType, Status, Tif, REJECT_STATUSES, REMOVING_STATUSES};
+pub use positions::{position_fill, AccountPosition};
 pub use replay::Replay;
 
 /// Record kind of [`Meta`].
@@ -71,6 +77,8 @@ pub const KIND_SNAPORDER: i16 = 20;
 pub const KIND_USER: i16 = 21;
 /// Record kind of [`Outcome`].
 pub const KIND_OUTCOME: i16 = 22;
+/// Record kind of [`Position`].
+pub const KIND_POSITION: i16 = 23;
 
 /// The magic at offset 12 of a META record.
 pub const MAGIC: [u8; 4] = *b"HLC1";
@@ -140,6 +148,15 @@ pub const SNAPORDER_LEN: usize = 44;
 pub const USER_LEN: usize = 36;
 /// Shortest OUTCOME record (no text).
 pub const OUTCOME_MIN_LEN: usize = 14;
+/// Length of a POSITION record.
+pub const POSITION_LEN: usize = 52;
+
+/// [`Position::margin`]: cross margin.
+pub const MARGIN_CROSS: u8 = 0;
+/// [`Position::margin`]: isolated margin.
+pub const MARGIN_ISOLATED: u8 = 1;
+/// [`Position::margin`]: no setting stored for the account (the exchange's default).
+pub const MARGIN_UNKNOWN: u8 = 255;
 
 /// An account's 20-byte address. `Display` writes `0x` and 40 lowercase hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -397,6 +414,54 @@ impl Outcome {
     }
 }
 
+/// An account's position in the file's instrument at 00:00 UTC (kind 23).
+///
+/// Perpetual markets only (`PERPS`, `HIP3` files of the current build), one
+/// record for each account that holds a position, after the day-start book.
+/// Size and entry are exact at 00:00. The margin mode, leverage and
+/// [`Position::iso_raw_usd`] are the account's settings in the exchange's
+/// snapshot taken at [`Position::setting_ns`], the evening before; actions
+/// that change them are not in the order log. [`Replay::positions`] follows
+/// every position through the day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Position {
+    /// Record time, ticks.
+    pub time: i64,
+    /// Account id.
+    pub user_id: u32,
+    /// [`MARGIN_CROSS`], [`MARGIN_ISOLATED`] or [`MARGIN_UNKNOWN`].
+    pub margin: u8,
+    /// Leverage, 0 when none is stored.
+    pub leverage: u16,
+    /// Size ×10⁸, signed: positive long, negative short.
+    pub size: i64,
+    /// Entry notional ×10⁸ in the market's collateral: the entry price is
+    /// `entry_notional / |size|` ([`Position::entry_price`]).
+    pub entry_notional: i64,
+    /// Isolated margin: the exchange's `rawUsd` ×10⁸, the margin less the
+    /// position's cost (so negative on a long); 0 for cross.
+    pub iso_raw_usd: i64,
+    /// When the margin mode, leverage and `rawUsd` were read, Unix nanoseconds.
+    pub setting_ns: u64,
+}
+
+impl Position {
+    /// The entry price ×10⁸ (rounded down), or `None` for a size of 0.
+    pub fn entry_price(&self) -> Option<i64> {
+        if self.size == 0 {
+            return None;
+        }
+        let value = i128::from(self.entry_notional) * i128::from(crate::SCALE)
+            / i128::from(self.size.unsigned_abs());
+        i64::try_from(value).ok()
+    }
+
+    /// Isolated margin.
+    pub fn is_isolated(&self) -> bool {
+        self.margin == MARGIN_ISOLATED
+    }
+}
+
 /// One record of an order-log file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -415,6 +480,8 @@ pub enum Record {
     Trade(Trade),
     /// An outcome market's description (kind 22).
     Outcome(Outcome),
+    /// An account's position at 00:00 UTC (kind 23).
+    Position(Position),
 }
 
 impl Record {
@@ -428,10 +495,11 @@ impl Record {
             Record::Order(r) => r.time,
             Record::Trade(r) => r.time,
             Record::Outcome(r) => r.time,
+            Record::Position(r) => r.time,
         }
     }
 
-    /// The record kind (16 to 22).
+    /// The record kind (16 to 23).
     pub fn kind(&self) -> i16 {
         match self {
             Record::Meta(_) => KIND_META,
@@ -441,6 +509,7 @@ impl Record {
             Record::Order(_) => KIND_ORDER,
             Record::Trade(_) => KIND_TRADE,
             Record::Outcome(_) => KIND_OUTCOME,
+            Record::Position(_) => KIND_POSITION,
         }
     }
 
@@ -545,6 +614,19 @@ impl Record {
                     time,
                     version: u16_at(b, 12),
                     text: String::from_utf8_lossy(&b[14..]).into_owned(),
+                })
+            }
+            KIND_POSITION => {
+                need(&record, POSITION_LEN)?;
+                Record::Position(Position {
+                    time,
+                    user_id: u32_at(b, 12),
+                    margin: b[16],
+                    leverage: u16_at(b, 18),
+                    size: i64_at(b, 20),
+                    entry_notional: i64_at(b, 28),
+                    iso_raw_usd: i64_at(b, 36),
+                    setting_ns: u64_at(b, 44),
                 })
             }
             _ => return Ok(None),

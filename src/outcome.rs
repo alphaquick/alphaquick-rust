@@ -18,7 +18,9 @@
 
 use std::fmt;
 
-use crate::orderlog::{ORDER_SECOND_SIDE, TRADE_SECOND_SIDE};
+use crate::orderlog::{
+    ORDER_SECOND_SIDE, TRADE_DIRECTION_SHIFT, TRADE_DIRECTION_SYSTEM, TRADE_SECOND_SIDE,
+};
 use crate::time::SCALE;
 use crate::Side;
 
@@ -166,19 +168,25 @@ pub enum TradeKind {
     Merge = 4,
     /// The maker order was not in the book, so its book is not known.
     Unknown = 5,
+    /// A system print ([`crate::orderlog::Trade::is_system_print`]): a
+    /// settlement or an outcome action the exchange booked without a match
+    /// in the book.
+    System = 6,
 }
 
 impl TradeKind {
     /// Every kind, in the order of their codes.
-    pub const ALL: [TradeKind; 5] = [
+    pub const ALL: [TradeKind; 6] = [
         TradeKind::FirstBook,
         TradeKind::SecondBook,
         TradeKind::Mint,
         TradeKind::Merge,
         TradeKind::Unknown,
+        TradeKind::System,
     ];
 
-    /// A short name: `"first book"`, `"second book"`, `"mint"`, `"merge"`, `"unknown"`.
+    /// A short name: `"first book"`, `"second book"`, `"mint"`, `"merge"`,
+    /// `"unknown"`, `"system"`.
     pub const fn name(self) -> &'static str {
         match self {
             TradeKind::FirstBook => "first book",
@@ -186,6 +194,7 @@ impl TradeKind {
             TradeKind::Mint => "mint",
             TradeKind::Merge => "merge",
             TradeKind::Unknown => "unknown",
+            TradeKind::System => "system",
         }
     }
 }
@@ -200,11 +209,16 @@ impl fmt::Display for TradeKind {
 ///
 /// `trade_flags` and `taker_side` are the TRADE record's; `maker_flags` are
 /// the maker order's flags as it rested before the trade (`None` when it is
-/// not known). Both orders on one book exchanged tokens; a taker and a maker
+/// not known). A system print (direction override
+/// [`TRADE_DIRECTION_SYSTEM`]) is [`TradeKind::System`]. Both orders on one
+/// book exchanged tokens; a taker and a maker
 /// on different books minted a pair when the taker's order, as placed, was a
 /// buy, and merged one when it was a sell.
 /// [`crate::orderlog::Replay::last_trade_kind`] applies this to every trade.
 pub fn trade_kind(trade_flags: u8, taker_side: Side, maker_flags: Option<u8>) -> TradeKind {
+    if (trade_flags >> TRADE_DIRECTION_SHIFT) & 3 == TRADE_DIRECTION_SYSTEM {
+        return TradeKind::System;
+    }
     let Some(maker_flags) = maker_flags else {
         return TradeKind::Unknown;
     };
@@ -292,7 +306,13 @@ mod tests {
             SecondBook
         );
         assert_eq!(trade_kind(0, Side::Bid, None), Unknown);
+        assert_eq!(
+            trade_kind(3 << TRADE_DIRECTION_SHIFT, Side::Bid, None),
+            System
+        );
+        assert_eq!(trade_kind(0x1A, Side::Bid, Some(0)), System);
         assert_eq!(Mint.to_string(), "mint");
-        assert_eq!(TradeKind::ALL.len(), 5);
+        assert_eq!(System.to_string(), "system");
+        assert_eq!(TradeKind::ALL.len(), 6);
     }
 }

@@ -275,8 +275,10 @@ order's own book, and `queue_of_book` lists one book's queue.
   shape (`<title>_id<N>` is the outcome `HIP4:<N>`, `<dex>_<COIN>` with the
   dex in lower case a HIP-3 market, `<BASE>_<QUOTE>` a spot pair, anything
   else a perpetual). The name is a label to read: a spot file reads as its
-  tokens (`HYPE/USDC`), and the venue's own id (`@107`) is the META coin and
-  is listed in the day's `INSTRUMENTS_HLC_<day>.json`. A HIP-4 title is
+  tokens (`HYPE/USDC`), and the venue's own id (`@107`) is the coin of the
+  file's META record (`replay.meta()`, `Meta::coin`); the day's index
+  `INSTRUMENTS_HLC_<day>.json` is not among the files the catalogue offers,
+  and a file never needs it. A HIP-4 title is
   written with `22:50` as `2250`, `$` left out and every other run of
   characters but letters, digits and dots inside numbers as `-`, never
   shortened. Names the converter can write but no published day holds read

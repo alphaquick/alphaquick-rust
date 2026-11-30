@@ -54,7 +54,7 @@
 //! use alphaquick::time::{UtcDateTime, TICKS_PER_SECOND};
 //! use alphaquick::{Replay, Side};
 //!
-//! let mut replay = Replay::open("SPOT/PURR_USDC_HLC_20261124.bin.lz4")?;
+//! let mut replay = Replay::open("PURR_USDC_HLC_20261124.bin.lz4")?;
 //! let day = UtcDateTime::from_yyyymmdd(20261124).unwrap().to_ticks();
 //! replay.run_until(day + 12 * 3600 * TICKS_PER_SECOND)?;
 //!
@@ -75,7 +75,7 @@
 //! ```no_run
 //! use alphaquick::Replay;
 //!
-//! let mut replay = Replay::open("HIP3/xyz_CL_HLC_20261124.bin.lz4")?;
+//! let mut replay = Replay::open("xyz_CL_HLC_20261124.bin.lz4")?;
 //! replay.run()?;
 //! let open = replay.positions().values().filter(|p| p.size != 0).count();
 //! println!("{open} positions open, mid {:?}", replay.book().mid());

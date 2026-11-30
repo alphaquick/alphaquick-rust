@@ -36,9 +36,9 @@ release tag (`v0.3.0`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)
 
 ```toml
 [dependencies]
-alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.0" }
+alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.1" }
 # with the wallet file reader:
-# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.0", features = ["wallets"] }
+# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.1", features = ["wallets"] }
 ```
 
 Without `tag`, Cargo takes the newest commit of `main` once and keeps it in

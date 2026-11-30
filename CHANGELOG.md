@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-11-30)
 
 - A file that cannot be opened is named in the error
   (`xyz_CL_HLC_20261124.bin.lz4: No such file or directory`), for data,

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- A file that cannot be opened is named in the error
+  (`xyz_CL_HLC_20261124.bin.lz4: No such file or directory`), for data,
+  continuity and wallet files; the error is still `Error::Io` with the same
+  `io::ErrorKind`.
+- `orderlog::Reader` and `Replay` give an `Error::Format` for an L2 file
+  (first record a depth update or a trade) instead of an empty replay, and a
+  wallet file or a continuity file given as a data file is named as such
+  instead of being reported as truncated.
+- `l2::GapReason::Shutdown`, the `shutdown` gap reason of the continuity
+  files (was `Other`).
+- README: pin the crate with `tag = "v0.3.0"`, `cargo doc --open` for the
+  reference, sample paths as a download saves them, the continuity file must
+  be downloaded with its data file, reading the book at the end of a block.
+
 ## 0.3.0 (2026-11-29)
 
 For the order-log files published from 29 November 2026 (positions at 00:00

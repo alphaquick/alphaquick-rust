@@ -31,14 +31,29 @@ feature `wallets` adds `lz4_flex`'s frame decoder (and its `twox-hash`).
 
 ## Install
 
-Until the crate is published on crates.io, add it from GitHub:
+Until the crate is published on crates.io, add it from GitHub, pinned to a
+release tag (`v0.3.0`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
 
 ```toml
 [dependencies]
-alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust" }
+alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.0" }
+# with the wallet file reader:
+# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.0", features = ["wallets"] }
 ```
 
+Without `tag`, Cargo takes the newest commit of `main` once and keeps it in
+your `Cargo.lock`; `cargo update -p alphaquick` moves it on. To change
+version, change the tag. The API reference is in the crate's doc comments:
+`cargo doc -p alphaquick --open` in your project.
+
 ## Quick start
+
+The paths below are file names as a download saves them, read from the
+current directory: a sample saved from its link (see [Examples](#examples))
+has no folder, and a file the catalogue's download script fetches sits in
+its day's folder (`20261124/SPOT/PURR_USDC_HLC_20261124.bin.lz4`). Give the
+path where the file is on your disk; the crate reads the market type from
+the name alone too.
 
 ### L2 depth & trades
 
@@ -77,9 +92,13 @@ last state. `Reader::with_continuity` merges the gaps into the events
 lines describe, and `L2Book::is_known()` is `false` from a gap to the next
 Clear. Read the book as the venue's only when
 `book.is_consistent() && book.is_known()`. Without the continuity file a
-reader cannot tell a stale book from a current one. `continuity::read` gives
-every line with all its fields, and accepts a last line the recorder was
-still writing.
+reader cannot tell a stale book from a current one: download it with its
+data file (the catalogue's download script, aria2 file and URL list fetch
+both; a link in the browser gives only the data file), or `continuity::read`
+fails with `…continuity.jsonl: No such file or directory`. It gives every
+line with all its fields, and accepts a last line the recorder was still
+writing. Gap reasons are `l2::GapReason`: `disconnect`, `sequence`,
+`unparsable`, `shutdown` (and `crossed`, `Other` for any other).
 
 `Reader::book_at(ticks, uncross)` (or `l2::book_at(reader, ticks, uncross)`
 for the data file alone) gives the book at a moment; check `book.gap()`
@@ -112,7 +131,7 @@ use alphaquick::time::{format_fixed, UtcDateTime, TICKS_PER_SECOND};
 use alphaquick::Side;
 
 fn main() -> alphaquick::Result<()> {
-    let mut replay = Replay::open("SPOT/PURR_USDC_HLC_20261124.bin.lz4")?;
+    let mut replay = Replay::open("PURR_USDC_HLC_20261124.bin.lz4")?;
 
     // The book at 12:00 UTC ...
     let midnight = UtcDateTime::from_yyyymmdd(20261124).unwrap().to_ticks();
@@ -147,6 +166,15 @@ seed block the day-start orders follow), so a moment before the day gives the
 day-start book. Orders filled down to size 0, which stay listed until their
 removal later in the same block, are not counted by `depth` and
 `queue_position`.
+
+The book is the exchange's at the end of each block, not between the
+records of one block (an open and a trade of the same block are not in
+chain order). To sample it once per block while you go record by record,
+read `replay.book()` when `next_record` returns a `Record::Block`: the
+BLOCK record does not change the book, so it is then the book at the end of
+the block before. `Block::time_ns` is that block's time; every record's
+`time` is its block's, in ticks (`time::ticks_to_unix_ns`,
+`UtcDateTime::from_ticks`).
 
 - The statuses that remove an order are `orderlog::REMOVING_STATUSES` (1, 2,
   9, 13, 15, 17, 18, 19, 20, 22, 24, 26, 27 and the converter's 250).
@@ -186,7 +214,7 @@ use alphaquick::orderlog::Replay;
 use alphaquick::time::format_fixed;
 
 fn main() -> alphaquick::Result<()> {
-    let mut replay = Replay::open("HIP3/xyz_CL_HLC_20261124.bin.lz4")?;
+    let mut replay = Replay::open("xyz_CL_HLC_20261124.bin.lz4")?;
     replay.run()?;
     let mid = replay.book().mid().unwrap_or_default();
     let mut open: Vec<_> = replay.positions().values().filter(|p| p.size != 0).collect();
@@ -208,7 +236,10 @@ fn main() -> alphaquick::Result<()> {
 `Replay::positions()` maps each account id to an `AccountPosition`: `size`,
 `entry_price()`, `entry_notional()`, `realized` (since 00:00),
 `unrealized(mark)`, `day_pnl(mark, start_mark)`, `start_size`, `margin`,
-`leverage`, `fills`; all ×10⁸, before fees and funding. The files hold no
+`leverage`, `fills`; sizes, prices and PnL ×10⁸, before fees and funding
+(`fills` is a count, `leverage` a plain number, `margin` a code). An account
+is known by its id in the file; `replay.address(id)` gives its address, and
+`replay.accounts()` (id → address) finds the id of an address. The files hold no
 mark price: `OrderBook::mid()` is a fair one. Each fill's start position is
 checked against the rolled one (`position_mismatches()`, 0 on the free
 xyz:CL sample: 2,166 positions at 00:00, 2,188 at the end, the largest a
@@ -261,24 +292,31 @@ order's own book, and `queue_of_book` lists one book's queue.
 
 ## Examples
 
+Run them in a clone of this repository, with the path of a sample on your
+disk (here the samples are in `~/Downloads`, as their links save them):
+
 ```sh
 # What a file holds: counts, time range, the positions, the book at the end
-cargo run --release --example info -- SPOT/PURR_USDC_HLC_20261124.bin.lz4
+cargo run --release --example info -- ~/Downloads/PURR_USDC_HLC_20261124.bin.lz4
 
 # The book at 12:00 UTC on the file's day, ten levels, the first five orders at each best price
-cargo run --release --example book_at -- SPOT/PURR_USDC_HLC_20261124.bin.lz4 12:00 --levels 10 --queue 5
+cargo run --release --example book_at -- ~/Downloads/PURR_USDC_HLC_20261124.bin.lz4 12:00 --levels 10 --queue 5
 
 # A HIP-4 market: its description, both books as one ladder, the chance, trades by kind
-cargo run --release --example hip4 -- HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4 12:00
+cargo run --release --example hip4 -- ~/Downloads/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4 12:00
 
 # The largest positions of a perpetual market at 12:00
-cargo run --release --example positions -- HIP3/xyz_CL_HLC_20261124.bin.lz4 12:00 --top 5
+cargo run --release --example positions -- ~/Downloads/xyz_CL_HLC_20261124.bin.lz4 12:00 --top 5
+
+# An L2 file, with its continuity file next to it
+cargo run --release --example book_at -- ~/Downloads/BTC_HYPERLIQUID_20261127.bin.lz4 01:02:20 --levels 5
 ```
 
 `info` and `book_at` work with L2 and order-log files. For an L2 file they
 read the continuity file next to it when there is one, and `book_at` says so
-when the moment is in a gap. The free samples to try them on (no account
-needed):
+when the moment is in a gap (the last command above is in one). The free
+samples to try them on (no account needed; the folder in each name is where
+the file is on alphaquick.io, a download from the link is saved without it):
 
 | File | What | Size |
 |---|---|---|
@@ -320,10 +358,16 @@ their folders:
 cat tests/samples.txt | while read -r sum name url; do
   mkdir -p "samples/$(dirname "$name")" && curl -fsSL -o "samples/$name" "$url"
 done
+awk 'NF { print $1 "  samples/" $2 }' tests/samples.txt | shasum -a 256 -c -
 ALPHAQUICK_SAMPLES_DIR=samples cargo test --release
 ```
 
-Each sample test is skipped when its file is missing:
+(`samples/` is in `.gitignore`.) If you already have the samples without
+their folders, link them into that layout (`samples/hyperliquid-orderlog/SPOT/`,
+`…/HIP4/`, `…/HIP3/`, `samples/l2-depth-trades/`) instead of downloading
+them again. Each sample test is skipped when its file is missing, and a
+skipped test still reports `ok`: run with `-- --nocapture` to see the
+`skipped:` lines.
 `spot_order_log_purr_usdc`, `run_until_applies_blocks_and_runs_on_in_steps`,
 `hip4_outcome_market_with_both_books` and `l2_whole_day_with_its_gaps` read
 the small samples, `perpetual_positions_xyz_cl` the xyz:CL file.

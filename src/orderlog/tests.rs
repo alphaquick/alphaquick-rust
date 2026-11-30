@@ -509,6 +509,41 @@ fn format_errors() {
     assert!(replay.next_record().unwrap().is_none());
 }
 
+#[test]
+fn other_kinds_of_file_are_named() {
+    // An L2 file is not an order log without orders.
+    let l2 = container(
+        &[[
+            depth(T0, 100.0, 1.0, crate::l2::BUY | crate::l2::CLEAR),
+            meta("BTC", 0),
+        ]
+        .concat()],
+        true,
+    );
+    let mut replay = Replay::new(&l2[..]);
+    assert!(matches!(replay.run(), Err(Error::Format(m)) if m.contains("alphaquick::l2::Reader")));
+    assert!(replay.next_record().unwrap().is_none());
+
+    // A wallet file (an LZ4 frame) and a continuity file (JSON) are not
+    // truncated data files.
+    let wallets = [0x04, 0x22, 0x4d, 0x18, 0x64, 0x40, 0xa7, 0x1d, 0, 0, 0x80];
+    let mut replay = Replay::new(&wallets[..]);
+    assert!(matches!(replay.run(), Err(Error::Format(m)) if m.contains("alphaquick::wallets")));
+    let jsonl = br#"{"bt_ms":null,"kind":"seed"}"#;
+    let mut replay = Replay::new(&jsonl[..]);
+    assert!(matches!(replay.run(), Err(Error::Format(m)) if m.contains("alphaquick::continuity")));
+
+    // A missing file is named, and keeps its kind.
+    let missing = std::env::temp_dir().join("alphaquick-no-such-file_HLC_20261124.bin.lz4");
+    match Replay::open(&missing) {
+        Err(Error::Io(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(error.to_string().contains("alphaquick-no-such-file"));
+        }
+        other => panic!("expected a NotFound error, got {other:?}"),
+    }
+}
+
 // -- HIP-4 outcome markets ---------------------------------------------------------
 
 const SECOND: u8 = ORDER_SECOND_SIDE;

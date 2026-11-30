@@ -205,9 +205,9 @@ pub struct Meta {
     pub start_block_time_ns: u64,
     /// The coin: `BTC`, `xyz:CL`, `@107`, `PURR/USDC`, or `HIP4:<outcome id>`
     /// in a HIP-4 file, whose OUTCOME record ([`Replay::outcome`]) holds the
-    /// market's title. (HIP-4 files written before the current build, such
-    /// as the free sample of 23 October 2026, hold the title cut to 64 bytes
-    /// here, with dex and asset 0.) Invalid UTF-8 is replaced.
+    /// market's title. (HIP-4 files of the withdrawn first build, such as
+    /// the former free sample of 23 October 2026, hold the title cut to 64
+    /// bytes here, with dex and asset 0.) Invalid UTF-8 is replaced.
     pub coin: String,
 }
 
@@ -638,28 +638,35 @@ impl Record {
 ///
 /// Kinds 0 and 1 (the aggregated L2 view) and kinds this version does not
 /// know are skipped. After an error the iterator ends.
+///
+/// An order-log file starts with its META record. A source whose first
+/// record is a depth update or a trade print (kind 0 or 1) is an L2 depth &
+/// trades file: it is an [`Error::Format`], not a file without orders.
 #[derive(Debug)]
 pub struct Reader<R> {
     records: RawRecords<R>,
     failed: bool,
+    started: bool,
 }
 
 impl Reader<BufReader<File>> {
     /// Open a file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Ok(Reader {
-            records: RawRecords::open(path)?,
-            failed: false,
-        })
+        Ok(Reader::from_records(RawRecords::open(path)?))
     }
 }
 
 impl<R: Read> Reader<R> {
     /// Read from any byte source.
     pub fn new(reader: R) -> Self {
+        Reader::from_records(RawRecords::new(reader))
+    }
+
+    fn from_records(records: RawRecords<R>) -> Self {
         Reader {
-            records: RawRecords::new(reader),
+            records,
             failed: false,
+            started: false,
         }
     }
 }
@@ -677,6 +684,16 @@ impl<R: Read> Iterator for Reader<R> {
                 Ok(None) => return None,
                 Err(error) => return Some(Err(error)),
             };
+            if !self.started {
+                self.started = true;
+                if raw.kind == crate::l2::KIND_DEPTH || raw.kind == crate::l2::KIND_TRADE {
+                    self.failed = true;
+                    return Some(Err(Error::format(
+                        "the file starts with an L2 depth update or trade, not a META record: \
+                         it is an L2 depth & trades file, read it with alphaquick::l2::Reader",
+                    )));
+                }
+            }
             match Record::decode(raw) {
                 Ok(Some(record)) => return Some(Ok(record)),
                 Ok(None) => {}

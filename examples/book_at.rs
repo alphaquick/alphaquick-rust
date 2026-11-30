@@ -11,7 +11,6 @@
 //! accounts (for a HIP-4 outcome market, the queue of each side's book).
 
 use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -135,11 +134,16 @@ fn file_day(path: &Path, kind: FileKind) -> Result<UtcDateTime, Box<dyn std::err
     Ok(day.start_of_day())
 }
 
+/// Open a file; an error names it.
+fn open(path: &Path) -> Result<File, String> {
+    File::open(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new(&args.path);
     let kind = match names::file_kind(path) {
         Some(kind) => kind,
-        None => alphaquick::detect(File::open(path)?)?.ok_or("the file holds no records")?,
+        None => alphaquick::detect(open(path)?)?.ok_or("the file holds no records")?,
     };
     let until = match &args.at {
         Some(text) => {
@@ -168,7 +172,7 @@ fn l2_book(path: &Path, until: Option<i64>, args: &Args) -> Result<(), Box<dyn s
     } else {
         None
     };
-    let mut reader = l2::Reader::new(BufReader::new(File::open(path)?));
+    let mut reader = l2::Reader::open(path)?;
     if let Some(lines) = &lines {
         reader = reader.with_continuity(lines);
     }

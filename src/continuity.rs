@@ -17,7 +17,9 @@
 //!   of the instrument in between, so a book rebuilt from it stays frozen at
 //!   its last state, which is out of date; trades can continue. Reasons:
 //!   `disconnect`, `sequence`, `crossed` (dYdX left the book crossed),
-//!   `unparsable` (a book the format cannot hold). Fields: `kind`,
+//!   `unparsable` (a book the format cannot hold), `shutdown` (the recorder
+//!   was stopped; the `snapshot` seed after its restart ends the gap)
+//!   ([`crate::l2::GapReason`]). Fields: `kind`,
 //!   `reason`, `ordinal`, `exchange`, `symbol`, `received_at_ms`,
 //!   `written_at_ms`.
 //! * Files up to 2026-11-25 have, for the venues, only `legacy_seed` lines:
@@ -54,11 +56,10 @@
 //!
 //! See <https://docs.alphaquick.io/data/l2-depth-trades#continuity-file>.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::error::{Error, Result};
+use crate::error::{open_file, Error, Result};
 use crate::time::unix_ms_to_ticks;
 
 /// [`Line::kind`] of a seed line.
@@ -230,8 +231,14 @@ pub fn path_of(data_file: impl AsRef<Path>) -> PathBuf {
 }
 
 /// Read a continuity file. See [`parse`].
+///
+/// A missing file is an [`Error::Io`] of kind
+/// [`NotFound`](std::io::ErrorKind::NotFound) that names it. The download
+/// script, the aria2 file and the URL list of the catalogue fetch the
+/// continuity file with its data file; a link in the browser gives only the
+/// data file.
 pub fn read(path: impl AsRef<Path>) -> Result<Vec<Line>> {
-    from_reader(File::open(path)?)
+    from_reader(open_file(path.as_ref())?)
 }
 
 /// Read a continuity file from any byte source. See [`parse`].

@@ -135,6 +135,9 @@ pub enum GapReason {
     Crossed,
     /// `unparsable`: the venue sent a book the format cannot hold.
     Unparsable,
+    /// `shutdown`: the recorder was stopped (for an update); the `snapshot`
+    /// seed after its restart ends the gap.
+    Shutdown,
     /// Another reason, for example those of the old node lines
     /// (`sequence_jump`, `legacy_reconnect`, ...); the line itself says which
     /// ([`Gap::line`]).
@@ -149,6 +152,7 @@ impl GapReason {
             "sequence" => GapReason::Sequence,
             "crossed" => GapReason::Crossed,
             "unparsable" => GapReason::Unparsable,
+            "shutdown" => GapReason::Shutdown,
             _ => GapReason::Other,
         }
     }
@@ -160,6 +164,7 @@ impl GapReason {
             GapReason::Sequence => "sequence",
             GapReason::Crossed => "crossed",
             GapReason::Unparsable => "unparsable",
+            GapReason::Shutdown => "shutdown",
             GapReason::Other => "other",
         }
     }
@@ -1039,6 +1044,11 @@ mod tests {
         assert_eq!(book.gap().unwrap().reason, GapReason::Unparsable);
         let other = GapReason::from_name("new_reason");
         assert_eq!((other, other.name()), (GapReason::Other, "other"));
+        let shutdown = GapReason::from_name("shutdown");
+        assert_eq!(
+            (shutdown, shutdown.to_string()),
+            (GapReason::Shutdown, "shutdown".to_string())
+        );
     }
 
     #[test]

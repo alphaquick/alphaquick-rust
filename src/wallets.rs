@@ -33,7 +33,7 @@ use std::path::Path;
 
 use lz4_flex::frame::FrameDecoder;
 
-use crate::error::{Error, Result};
+use crate::error::{open_file, Error, Result};
 
 /// The lines of a wallet file: [`Reader::meta`], then one account per
 /// [`Iterator::next`]. After an error the iterator ends.
@@ -46,7 +46,7 @@ pub struct Reader<R: Read> {
 impl Reader<BufReader<File>> {
     /// Open a wallet file and read its meta line.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Reader::new(BufReader::new(File::open(path)?))
+        Reader::new(BufReader::new(open_file(path.as_ref())?))
     }
 }
 

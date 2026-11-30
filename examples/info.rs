@@ -34,7 +34,9 @@ fn price(value: Option<i64>) -> String {
 }
 
 fn info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let size = std::fs::metadata(path)?.len();
+    let size = std::fs::metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .len();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // MB of 1024 x 1024 bytes, as alphaquick.io gives file sizes.
     println!("{name}  ({:.1} MB)", size as f64 / 1_048_576.0);

@@ -32,7 +32,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
-use crate::error::{Error, Result};
+use crate::error::{open_file, Error, Result};
 
 /// Length of the header every record starts with.
 pub const HEADER_LEN: usize = 12;
@@ -147,6 +147,9 @@ pub struct Blocks<R> {
     reader: R,
     started: bool,
     finished: bool,
+    /// Until the first frame is read: what the first bytes say the file
+    /// is, when they look like another kind of file.
+    other_kind: Option<&'static str>,
     frame: Vec<u8>,
     pub(crate) block: Vec<u8>,
 }
@@ -156,8 +159,26 @@ impl Blocks<BufReader<File>> {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Ok(Blocks::new(BufReader::with_capacity(
             1 << 16,
-            File::open(path)?,
+            open_file(path.as_ref())?,
         )))
+    }
+}
+
+/// What a file is when its first four bytes look like another kind of file
+/// than a container; used to explain why its first frame cannot be read.
+fn other_kind_of_file(head: [u8; 4]) -> Option<&'static str> {
+    if head == crate::LZ4_FRAME_MAGIC {
+        Some(
+            "an LZ4 frame, not a .bin.lz4 data file: a wallet file \
+             (WALLETS_HLC_<day>.jsonl.lz4) is read with alphaquick::wallets (feature \"wallets\")",
+        )
+    } else if head[0] == b'{' {
+        Some(
+            "JSON text, not a .bin.lz4 data file: a continuity file \
+             (.continuity.jsonl) is read with alphaquick::continuity",
+        )
+    } else {
+        None
     }
 }
 
@@ -168,6 +189,7 @@ impl<R: Read> Blocks<R> {
             reader,
             started: false,
             finished: false,
+            other_kind: None,
             frame: Vec::new(),
             block: Vec::new(),
         }
@@ -210,7 +232,16 @@ impl<R: Read> Blocks<R> {
                     ))
                 }
             }
+            self.other_kind = other_kind_of_file(hint);
         }
+        let read = self.read_frame();
+        match self.other_kind.take() {
+            Some(what) if read.is_err() => Err(Error::format(format!("the file is {what}"))),
+            _ => read,
+        }
+    }
+
+    fn read_frame(&mut self) -> Result<bool> {
         let mut head = [0u8; 4];
         match read_full(&mut self.reader, &mut head)? {
             0 => return Ok(false),

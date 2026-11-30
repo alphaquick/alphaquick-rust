@@ -1,7 +1,9 @@
 //! The one error type of the crate.
 
 use std::fmt;
+use std::fs::File;
 use std::io;
+use std::path::Path;
 
 /// Why a file could not be read.
 #[derive(Debug)]
@@ -29,6 +31,18 @@ impl Error {
     pub(crate) fn truncated(message: impl Into<String>) -> Self {
         Error::Truncated(message.into())
     }
+}
+
+/// Open a file. An error names the path
+/// (`BTC_HYPERLIQUID_20261127.continuity.jsonl: No such file or directory`)
+/// and keeps the [`io::ErrorKind`].
+pub(crate) fn open_file(path: &Path) -> Result<File> {
+    File::open(path).map_err(|error| {
+        Error::Io(io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        ))
+    })
 }
 
 impl fmt::Display for Error {

@@ -38,9 +38,12 @@ use crate::error::{open_file, Error, Result};
 pub const HEADER_LEN: usize = 12;
 
 /// The largest frame, and the largest decompressed block, this reader
-/// accepts (1 GiB). The writers produce far smaller ones; a larger length
-/// means the file is not a capture or is damaged.
-pub const MAX_FRAME_LEN: usize = 1 << 30;
+/// accepts (32 MiB, the limit of AlphaQuick's replay tools). The writers'
+/// blocks are 256 KiB at most; a larger length means the file is not a
+/// capture or is damaged, and it is refused before anything is allocated for
+/// it. (Up to version 0.3.1 the limit was 1 GiB, which a damaged frame of a
+/// few megabytes could make the reader allocate.)
+pub const MAX_FRAME_LEN: usize = 1 << 25;
 
 const DIFF_WIDTHS: [usize; 4] = [0, 1, 2, 4];
 
@@ -574,6 +577,33 @@ mod tests {
         // A real frame at the limit still decodes: 255 times expansion is possible.
         let block = vec![0u8; 60_000];
         assert_eq!(decode_frame(&frame(&block, true)).unwrap(), block);
+    }
+
+    #[test]
+    fn a_block_over_the_limit_is_refused_before_allocating() {
+        // 1 MiB of data claiming a 256 MiB block: LZ4 could expand that far,
+        // so only the limit stops the reader from allocating it.
+        let payload = 1usize << 20;
+        let mut claim = vec![3u8 << 6];
+        claim.extend_from_slice(&((payload * 255) as u32).to_le_bytes());
+        claim.resize(claim.len() + payload, 0);
+        let mut block = Vec::new();
+        let error = decode_frame_into(&claim, &mut block).unwrap_err();
+        assert!(
+            matches!(&error, Error::Format(m) if m.contains("more than 33554432 bytes")),
+            "{error}"
+        );
+        assert_eq!(block.capacity(), 0, "nothing was allocated for the claim");
+        // A frame length over the limit is refused as well.
+        let mut file = 65536i32.to_le_bytes().to_vec();
+        file.extend_from_slice(&((MAX_FRAME_LEN + 1) as i32).to_le_bytes());
+        file.push(0);
+        assert!(
+            matches!(all_blocks(&file), Err(Error::Format(m)) if m.contains("invalid frame length"))
+        );
+        // The writers' largest block, 256 KiB, is far inside it.
+        let real = vec![7u8; 1 << 18];
+        assert_eq!(decode_frame(&frame(&real, true)).unwrap(), real);
     }
 
     #[test]

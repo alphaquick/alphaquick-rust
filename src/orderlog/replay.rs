@@ -262,7 +262,13 @@ impl<R: Read> Replay<R> {
                 self.position_mismatches += 1;
                 position.reset_to(start);
             }
-            position.fill(if buys { trade.size } else { -trade.size }, trade.price);
+            // a size of i64::MIN (only in a damaged file) has no negative
+            let delta = if buys {
+                trade.size
+            } else {
+                trade.size.saturating_neg()
+            };
+            position.fill(delta, trade.price);
         }
     }
 

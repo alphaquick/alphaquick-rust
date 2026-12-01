@@ -47,6 +47,10 @@ fn seeds() -> Vec<Vec<u8>> {
         depth(T0, 99.0, 1.0, l2::SELL),
         l2_trade(T0, 100.0, 1.0, 1, 5),
         unknown(99, T0),
+        // A perpetual market's file, whose positions the replay follows.
+        meta("BTC", 0),
+        position(1, 2.0, 200.0, 1, 5),
+        trade_from(1, 100.0, 0.5, 10, 12, 1, 2, 2.0, -1.0, T0 + 1),
     ];
     // The same records again with extreme numbers in their price and size fields.
     let mut extreme = Vec::new();
@@ -65,7 +69,16 @@ fn seeds() -> Vec<Vec<u8>> {
         extreme.push(o);
         let mut t = trade(2, 1.0, 1.0, 20 + i as u64, 21 + i as u64, 1, 1, 3, T0 + 2);
         t[22..30].copy_from_slice(&value.to_le_bytes());
+        extreme.push(t.clone());
+        // ... and with extreme start positions, taker buying
+        t[12] = 1;
+        t[54..62].copy_from_slice(&EXTREMES[(i + 1) % 6].to_le_bytes());
+        t[62..70].copy_from_slice(&EXTREMES[(i + 4) % 6].to_le_bytes());
         extreme.push(t);
+        let mut p = position(1 + (i as u32 % 2), 1.0, 1.0, 0, 3);
+        p[20..28].copy_from_slice(&value.to_le_bytes());
+        p[28..36].copy_from_slice(&EXTREMES[(i + 3) % 6].to_le_bytes());
+        extreme.push(p);
         let mut r = order(252, 20 + i as u64, 1, 1.0, 1.0, 1, T0 + 2);
         r[33..41].copy_from_slice(&value.to_le_bytes());
         extreme.push(r);
@@ -133,6 +146,11 @@ fn exercise(data: &[u8]) {
         }
     }
     look_at(replay.book());
+    let mark = replay.book().mid().unwrap_or(i64::MIN);
+    for position in replay.positions().values() {
+        let _ = (position.entry_price(), position.entry_notional());
+        let _ = (position.unrealized(mark), position.day_pnl(mark, i64::MAX));
+    }
 }
 
 fn look_at(book: &OrderBook) {
@@ -192,6 +210,59 @@ fn damaged_files_never_panic() {
         }
         exercise(&data);
         let _ = decode_frame(&data);
+    }
+}
+
+/// A perpetual market's file (positions are followed) whose POSITION and
+/// TRADE records carry extreme sizes, prices and start positions.
+#[test]
+fn positions_take_extreme_numbers() {
+    let mut rng = Rng(0x0123_4567_89ab_cdef);
+    for round in 0..400 {
+        let mut records = vec![
+            user(1, 0xAA, T0),
+            user(2, 0xBB, T0),
+            block(1, T0),
+            snap(10, 2, 100.0, 5.0, 1, 0),
+        ];
+        for _ in 0..rng.below(4) {
+            let mut p = position(1 + rng.below(3) as u32, 1.0, 100.0, 1, 5);
+            p[20..28].copy_from_slice(&EXTREMES[rng.below(6)].to_le_bytes());
+            p[28..36].copy_from_slice(&EXTREMES[rng.below(6)].to_le_bytes());
+            records.push(p);
+        }
+        records.push(block(2, T0 + 1));
+        for _ in 0..1 + rng.below(6) {
+            let (maker, taker) = (1 + rng.below(3) as u32, 1 + rng.below(3) as u32);
+            let mut t = trade_from(
+                1 + rng.below(2) as u8,
+                100.0,
+                1.0,
+                10,
+                20,
+                maker,
+                taker,
+                1.0,
+                -1.0,
+                T0 + 1,
+            );
+            // price, size and the two start positions
+            for at in [14, 22, 54, 62] {
+                if rng.below(2) == 0 {
+                    t[at..at + 8].copy_from_slice(&EXTREMES[rng.below(6)].to_le_bytes());
+                }
+            }
+            records.push(t);
+        }
+        let data = container(&[meta("BTC", 0), records.concat()], round % 2 == 0);
+        let mut replay = Replay::new(&data[..]);
+        replay.run().unwrap();
+        assert!(replay.tracks_positions());
+        let mid = replay.book().mid().unwrap_or(i64::MAX);
+        for p in replay.positions().values() {
+            let _ = (p.entry_price(), p.entry_notional(), p.unrealized(mid));
+            let _ = (p.start_unrealized(i64::MIN), p.day_pnl(mid, i64::MAX));
+        }
     }
 }
 

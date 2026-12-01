@@ -32,13 +32,13 @@ feature `wallets` adds `lz4_flex`'s frame decoder (and its `twox-hash`).
 ## Install
 
 Until the crate is published on crates.io, add it from GitHub, pinned to a
-release tag (`v0.3.0`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
+release tag (`v0.3.2`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
 
 ```toml
 [dependencies]
-alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.1" }
+alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.2" }
 # with the wallet file reader:
-# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.1", features = ["wallets"] }
+# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.2", features = ["wallets"] }
 ```
 
 Without `tag`, Cargo takes the newest commit of `main` once and keeps it in
@@ -102,7 +102,10 @@ writing. Gap reasons are `l2::GapReason`: `disconnect`, `sequence`,
 
 `Reader::book_at(ticks, uncross)` (or `l2::book_at(reader, ticks, uncross)`
 for the data file alone) gives the book at a moment; check `book.gap()`
-before you present it as the book at that moment. Trades whose price or
+before you present it as the book at that moment. When the file has no depth
+update after the moment (it was cut short), `book.at_end()` is `true` and the
+book is the file's last, as of `book.time()`, which can be well before the
+moment. Trades whose price or
 volume is not positive are skipped, as the format says; the reader's
 `include_non_market(true)` keeps them. A trade's `trade_id` is its number
 in the file, given by the recorder, not the venue's trade id.
@@ -163,9 +166,18 @@ description, and can be run on in steps: each `run_until`, `run` or
 `next_record` continues where the last one stopped. `run_until` stops before
 the first BLOCK later than the moment, except the file's first BLOCK (the
 seed block the day-start orders follow), so a moment before the day gives the
-day-start book. Orders filled down to size 0, which stay listed until their
-removal later in the same block, are not counted by `depth` and
+day-start book. When the file has no block after the moment, `replay.at_end()`
+is `true` and the book is the file's last, as of `replay.block()`, which can
+be well before the moment. Orders filled down to size 0, which stay listed
+until their removal later in the same block, are not counted by `depth` and
 `queue_position`.
+
+A file that ends inside a frame (an interrupted download) is an
+`Error::Truncated`, given after every record before the cut; damaged bytes
+are an `Error::Format`. A file cut exactly between two frames reads as a
+shorter file without an error: `at_end()` and the time of its last block (or
+last book update, `L2Book::time()`) show how far it reaches, and the SHA-256
+or size of a download shows whether it is whole.
 
 The book is the exchange's at the end of each block, not between the
 records of one block (an open and a trade of the same block are not in
@@ -266,7 +278,9 @@ order's own book, and `queue_of_book` lists one book's queue.
 - `orderlog::Reader` and `l2::Reader` iterate over the decoded records;
   `OrderBook` and `L2Book` can be fed by hand.
 - `container::Blocks` and `container::RawRecords` give the decompressed
-  blocks and the raw records, for record kinds of your own.
+  blocks and the raw records, for record kinds of your own. A frame or a
+  block longer than `container::MAX_FRAME_LEN` (32 MiB; the writers' blocks
+  are 256 KiB at most) is refused as damaged before memory is taken for it.
 - `names` reads file names (`parse_l2_name`, `parse_orderlog_name`,
   `parse_wallets_name`), `detect` tells the dataset from a file's first
   bytes (a wallet file is `FileKind::Wallets`), and `time` converts
@@ -316,7 +330,9 @@ cargo run --release --example book_at -- ~/Downloads/BTC_HYPERLIQUID_20261127.bi
 
 `info` and `book_at` work with L2 and order-log files. For an L2 file they
 read the continuity file next to it when there is one, and `book_at` says so
-when the moment is in a gap (the last command above is in one). The free
+when the moment is in a gap (the last command above is in one). `book_at`,
+`hip4` and `positions` also say when the file ends before the moment asked:
+the book shown is then the file's last. The free
 samples to try them on (no account needed; the folder in each name is where
 the file is on alphaquick.io, a download from the link is saved without it):
 
@@ -327,10 +343,10 @@ the file is on alphaquick.io, a download from the link is saved without it):
 | [`HIP3/xyz_CL_HLC_20261124.bin.lz4`](https://alphaquick.io/api/data/samples/hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4) | order log, xyz:CL (HIP-3), with the 00:00 positions | 470 MB |
 | [`PERPS/BTC_HLC_20261124.bin.lz4`](https://alphaquick.io/api/data/samples/hyperliquid-orderlog/PERPS/BTC_HLC_20261124.bin.lz4) | order log, BTC perpetual, with the 00:00 positions | 3.2 GB |
 | [`BTC_HYPERLIQUID_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4) and its [continuity file](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_20261127.continuity.jsonl) | L2, Hyperliquid BTC | 11 MB |
-| [`BTC_HYPERLIQUID_BBO_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.bin.lz4) | L2, Hyperliquid BTC best bid and offer | 16 MB |
-| [`BTC-USDT-SWAP_OKX_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC-USDT-SWAP_OKX_20261127.bin.lz4) | L2, OKX BTC-USDT-SWAP | 84 MB |
-| [`SOLUSDT_BINANCE_USDM_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_USDM_20261127.bin.lz4) | L2, Binance USDⓈ-M SOLUSDT | 216 MB |
-| [`SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4) | L2, Binance USDⓈ-M SOLUSDT best bid and offer | 129 MB |
+| [`BTC_HYPERLIQUID_BBO_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.bin.lz4) and its [continuity file](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.continuity.jsonl) | L2, Hyperliquid BTC best bid and offer | 16 MB |
+| [`BTC-USDT-SWAP_OKX_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC-USDT-SWAP_OKX_20261127.bin.lz4) and its [continuity file](https://alphaquick.io/api/data/samples/l2-depth-trades/BTC-USDT-SWAP_OKX_20261127.continuity.jsonl) | L2, OKX BTC-USDT-SWAP | 84 MB |
+| [`SOLUSDT_BINANCE_USDM_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_USDM_20261127.bin.lz4) and its [continuity file](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_USDM_20261127.continuity.jsonl) | L2, Binance USDⓈ-M SOLUSDT | 216 MB |
+| [`SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4`](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4) and its [continuity file](https://alphaquick.io/api/data/samples/l2-depth-trades/SOLUSDT_BINANCE_BBO_USDM_20261127.continuity.jsonl) | L2, Binance USDⓈ-M SOLUSDT best bid and offer | 129 MB |
 
 Sizes in MB of 10⁶ bytes. Downloads of samples are limited to 30 an hour per
 address.
@@ -351,7 +367,7 @@ cargo test --all-features
 
 The unit tests write small synthetic files. The tests in `tests/samples.rs`
 read the free sample files listed in `tests/samples.txt` (PURR/USDC, the
-Arsenal HIP-4 market, Hyperliquid BTC L2 and its continuity file: 28 MB) and
+Arsenal HIP-4 market, Hyperliquid BTC L2 and its continuity file: 27 MB) and
 `tests/samples-large.txt` (xyz:CL, 470 MB), with their URLs and SHA-256, and
 run when `ALPHAQUICK_SAMPLES_DIR` names a directory that holds them under
 their folders:
@@ -369,7 +385,8 @@ their folders, link them into that layout (`samples/hyperliquid-orderlog/SPOT/`,
 `…/HIP4/`, `…/HIP3/`, `samples/l2-depth-trades/`) instead of downloading
 them again. Each sample test is skipped when its file is missing, and a
 skipped test still reports `ok`: run with `-- --nocapture` to see the
-`skipped:` lines.
+`skipped:` lines, or set `ALPHAQUICK_REQUIRE_SAMPLES=1` (`all` to require the
+large sample too) to make a missing sample fail its test, as CI does.
 `spot_order_log_purr_usdc`, `run_until_applies_blocks_and_runs_on_in_steps`,
 `hip4_outcome_market_with_both_books` and `l2_whole_day_with_its_gaps` read
 the small samples, `perpetual_positions_xyz_cl` the xyz:CL file.

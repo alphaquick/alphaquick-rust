@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.2 (2026-12-01)
+
+- `L2Book::at_end()` (set by `l2::Reader::book_at` and `l2::book_at`) and
+  `Replay::at_end()`: `true` when the file ran out before the moment asked,
+  so the book is the file's last (as of `L2Book::time()`, `Replay::block()`),
+  not the moment's. A file cut short between two frames reads without an
+  error, and until now nothing said that its book at 12:00 was from hours
+  earlier. The examples `book_at`, `hip4` and `positions` say so when it
+  happens instead of showing the last book under the moment. `Replay::at_end()`
+  stays `false` after an error (a file that ends inside a frame).
+- `container::MAX_FRAME_LEN` is 32 MiB (was 1 GiB), the limit of AlphaQuick's
+  replay tools: a frame or a block that states more is refused before memory
+  is taken for it. The writers' blocks are 256 KiB at most, so every published
+  file reads as before; a damaged frame of a few megabytes could make 0.3.1
+  allocate up to 1 GiB (255 times its length).
+- A perpetual file whose TRADE record has the size `i64::MIN` (only a damaged
+  file) no longer panics a debug build of `Replay`; the fuzz test now covers
+  perpetual files with extreme positions, sizes and prices.
+- Tests: with `ALPHAQUICK_REQUIRE_SAMPLES=1` (`all` for the large one too) a
+  sample test whose file is missing fails instead of being skipped; CI sets it.
+
 ## 0.3.1 (2026-11-30)
 
 - A file that cannot be opened is named in the error

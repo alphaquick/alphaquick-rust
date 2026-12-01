@@ -76,6 +76,8 @@ jobs:
       - run: cargo test --all-targets --all-features
         env:
           ALPHAQUICK_SAMPLES_DIR: ${{ github.workspace }}/samples
+          # The small samples are there: a test that cannot find one fails, it is not skipped.
+          ALPHAQUICK_REQUIRE_SAMPLES: "1"
       - run: cargo test --doc --all-features
       - run: cargo test --lib
       - name: Run the examples on the samples
@@ -112,4 +114,5 @@ jobs:
       - run: cargo test --release --test samples perpetual_positions_xyz_cl
         env:
           ALPHAQUICK_SAMPLES_DIR: ${{ github.workspace }}/samples
+          ALPHAQUICK_REQUIRE_SAMPLES: all
       - run: cargo run --release --example positions -- samples/hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4 12:00 --top 5

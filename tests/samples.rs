@@ -6,7 +6,10 @@
 //! (`hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4`, ...):
 //! `tests/samples.txt` lists the small ones CI downloads, with their URLs and
 //! SHA-256, and `tests/samples-large.txt` the xyz:CL order log (470 MB), which
-//! CI reads only when asked. Each test is skipped when its file is missing.
+//! CI reads only when asked. Each test is skipped when its file is missing,
+//! unless `ALPHAQUICK_REQUIRE_SAMPLES` says it must run: `1` for the small
+//! samples (CI sets it), `all` for the large one too. A required sample that is
+//! missing then fails its test instead of letting it pass unrun.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -18,13 +21,37 @@ use alphaquick::outcome::TradeKind;
 use alphaquick::time::UtcDateTime;
 use alphaquick::{names, L2Book, OrderBook, Side};
 
+/// A small sample (`tests/samples.txt`).
 fn sample(name: &str) -> Option<PathBuf> {
+    find_sample(name, false)
+}
+
+/// The large sample (`tests/samples-large.txt`).
+fn large_sample(name: &str) -> Option<PathBuf> {
+    find_sample(name, true)
+}
+
+fn find_sample(name: &str, large: bool) -> Option<PathBuf> {
+    let required = match std::env::var("ALPHAQUICK_REQUIRE_SAMPLES").as_deref() {
+        Ok("all") => true,
+        Ok("1") => !large,
+        _ => false,
+    };
     let Some(dir) = std::env::var_os("ALPHAQUICK_SAMPLES_DIR") else {
+        assert!(
+            !required,
+            "{name} is required (ALPHAQUICK_REQUIRE_SAMPLES) but ALPHAQUICK_SAMPLES_DIR is not set"
+        );
         eprintln!("skipped: ALPHAQUICK_SAMPLES_DIR is not set");
         return None;
     };
     let path = PathBuf::from(dir).join(name);
     if !path.is_file() {
+        assert!(
+            !required,
+            "{} is required (ALPHAQUICK_REQUIRE_SAMPLES) but missing",
+            path.display()
+        );
         eprintln!("skipped: {} is missing", path.display());
         return None;
     }
@@ -308,7 +335,7 @@ fn crossed_blocks(path: &std::path::Path) -> (usize, usize, OrderBook, HashMap<u
 /// 00:00 positions: every fill's start position agrees with the rolled one.
 #[test]
 fn perpetual_positions_xyz_cl() {
-    let Some(path) = sample(XYZ_CL) else {
+    let Some(path) = large_sample(XYZ_CL) else {
         return;
     };
     let mut replay = Replay::open(&path).unwrap();

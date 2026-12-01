@@ -160,6 +160,7 @@ fn run_until_applies_blocks_and_runs_on_in_steps() {
     // USER records carry the time of later blocks: they must not stop the replay.
     let block = *stepped.block().expect("blocks before 12:00 were applied");
     assert!(block.time <= moment);
+    assert!(!stepped.at_end(), "the file goes on after 12:00");
     assert!(
         block.time > moment - 10 * 10_000_000,
         "the last block is within ten seconds of 12:00"
@@ -182,6 +183,12 @@ fn run_until_applies_blocks_and_runs_on_in_steps() {
     let mut whole = Replay::open(&path).unwrap();
     whole.run().unwrap();
     assert_eq!(stepped.block(), whole.block());
+    assert!(stepped.at_end() && whole.at_end());
+    // A moment after the file's last block: the replay says the file ended first.
+    let mut past = Replay::open(&path).unwrap();
+    past.run_until(moment + 24 * 3600 * 10_000_000).unwrap();
+    assert!(past.at_end());
+    assert_eq!(past.block(), whole.block());
     assert_eq!(stepped.accounts(), whole.accounts());
     let (a, b) = (stepped.book(), whole.book());
     assert_eq!(
@@ -407,6 +414,21 @@ fn l2_whole_day_with_its_gaps() {
     assert!(gaps > 0 && inside == 0 && book.is_known());
     assert_eq!((depth, trades), EXPECTED_L2);
     assert!(book.best_bid().unwrap().0 < book.best_ask().unwrap().0);
+
+    // The book at 12:00 is the moment's; asked for a moment after the day,
+    // book_at gives the file's last book and says the file ended first.
+    let noon = UtcDateTime::new(2026, 11, 27, 12, 0, 0, 0)
+        .unwrap()
+        .to_ticks();
+    let reader = || l2::Reader::open(&path).unwrap().with_continuity(&lines);
+    let at_noon = reader().book_at(noon, false).unwrap();
+    assert!(!at_noon.at_end() && at_noon.time().unwrap() <= noon);
+    let after = reader()
+        .book_at(noon + 24 * 3600 * 10_000_000, false)
+        .unwrap();
+    assert!(after.at_end());
+    assert_eq!(after.time(), book.time());
+    assert_eq!(after.depth(usize::MAX), book.depth(usize::MAX));
 }
 
 const EXPECTED_L2: (usize, usize) = (410_373, 405_040);

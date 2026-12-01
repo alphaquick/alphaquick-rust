@@ -349,6 +349,59 @@ fn a_replay_runs_on_in_steps() {
     assert_eq!(oids(steps.book()), oids(whole.book()));
 }
 
+/// The first `frames` frames of a file: a cut at a frame boundary, which the
+/// bytes themselves cannot show.
+fn first_frames(data: &[u8], frames: usize) -> &[u8] {
+    let mut at = 4;
+    for _ in 0..frames {
+        let length = i32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        at += 4 + length;
+    }
+    &data[..at]
+}
+
+#[test]
+fn at_end_says_when_the_file_ends_before_the_moment() {
+    let data = capture();
+    let mut replay = Replay::new(&data[..]);
+    assert!(!replay.at_end());
+    replay.run_until(B1).unwrap();
+    assert!(!replay.at_end()); // stopped before block 501
+    replay.run_until(B2).unwrap();
+    assert!(!replay.at_end()); // block 502 is read and waits
+    replay.run_until(B3).unwrap();
+    assert!(replay.at_end()); // no block after 502: the file's last book
+    assert_eq!(replay.block().unwrap().number, 502);
+    replay.run_until(B3 + 1_000_000_000).unwrap();
+    assert!(replay.at_end() && replay.next_record().unwrap().is_none());
+
+    let mut whole = Replay::new(&data[..]);
+    whole.run().unwrap();
+    assert!(whole.at_end());
+    let mut by_record = Replay::new(&data[..]);
+    while by_record.next_record().unwrap().is_some() {
+        assert!(!by_record.at_end());
+    }
+    assert!(by_record.at_end());
+
+    // The file cut after block 500's frame: asked for the book at B3, the
+    // replay gives block 500's and says the file ended there.
+    let cut = first_frames(&data, 3);
+    let mut early = Replay::new(cut);
+    early.run_until(B3).unwrap();
+    assert!(early.at_end());
+    let block = early.block().unwrap();
+    assert!(block.number == 500 && block.time < B3);
+
+    // A file cut inside a frame is an error, not an end: at_end stays false.
+    let mut torn = Replay::new(&data[..data.len() - 3]);
+    assert!(matches!(torn.run_until(B3), Err(Error::Truncated(_))));
+    assert!(!torn.at_end());
+    torn.run().unwrap(); // nothing more is read
+    assert!(!torn.at_end() && torn.next_record().unwrap().is_none());
+    assert_eq!(torn.block().unwrap().number, 501);
+}
+
 #[test]
 fn next_record_yields_each_record_after_applying_it() {
     let mut replay = Replay::new(Cursor::new(capture()));

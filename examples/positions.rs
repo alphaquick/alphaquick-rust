@@ -98,6 +98,9 @@ fn run(path: &Path, at: Option<&str>, top: usize) -> Result<(), Box<dyn std::err
         open.len() - longs,
         mid.map_or("-".into(), format_fixed)
     );
+    if at.is_some() && replay.at_end() {
+        println!("(that is the file's last block: the file ends before the moment asked)");
+    }
     println!(
         "fills whose start position differs from the rebuilt one: {}",
         replay.position_mismatches()

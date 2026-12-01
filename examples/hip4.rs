@@ -125,7 +125,14 @@ fn run(path: &Path, at: Option<&str>, levels: usize) -> Result<(), Box<dyn std::
     let when = when.map_or("-".into(), |ns| {
         UtcDateTime::from_unix_ns(ns as i64).to_string()
     });
-    println!("\nbook at {when} UTC (the last block before the moment)");
+    let which = if at.is_none() {
+        "the file's last block"
+    } else if replay.at_end() {
+        "the file's last block: the file ends before the moment asked"
+    } else {
+        "the last block before the moment"
+    };
+    println!("\nbook at {when} UTC ({which})");
     ladder(replay.book(), levels, &yes, &no);
     chance(replay.book(), &yes, &no);
     println!("\ntrades up to then (sizes in tokens):");

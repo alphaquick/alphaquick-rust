@@ -94,6 +94,11 @@ pub struct Replay<R> {
     tracks_positions: bool,
     /// The file has POSITION records.
     seeded: bool,
+    /// The reader gave its last record: the end of the file was reached
+    /// without an error.
+    exhausted: bool,
+    /// Reading failed (a truncated or damaged file): nothing more is read.
+    failed: bool,
 }
 
 impl Replay<BufReader<File>> {
@@ -126,6 +131,8 @@ impl<R: Read> Replay<R> {
             position_mismatches: 0,
             tracks_positions: false,
             seeded: false,
+            exhausted: false,
+            failed: false,
         }
     }
 
@@ -161,6 +168,11 @@ impl<R: Read> Replay<R> {
     /// record, written before the account's first use, keeps the time of the
     /// block it first appears in), so they are always applied. The BLOCK
     /// read past the moment is kept and applied first by the next call.
+    ///
+    /// When the file holds no BLOCK later than `until`, every record is
+    /// applied and [`Replay::at_end`] is `true`: the book is the file's
+    /// last, as of [`Replay::block`], which can be well before the moment
+    /// asked (a file cut short).
     pub fn run_until(&mut self, until: i64) -> Result<()> {
         while let Some(record) = self.read()? {
             // The first block of the file is the seed block the day starts
@@ -179,7 +191,20 @@ impl<R: Read> Replay<R> {
         if let Some(record) = self.pending.take() {
             return Ok(Some(record));
         }
-        self.reader.next().transpose()
+        if self.failed {
+            return Ok(None);
+        }
+        match self.reader.next().transpose() {
+            Ok(None) => {
+                self.exhausted = true;
+                Ok(None)
+            }
+            Ok(record) => Ok(record),
+            Err(error) => {
+                self.failed = true;
+                Err(error)
+            }
+        }
     }
 
     fn apply(&mut self, record: &Record) {
@@ -348,6 +373,18 @@ impl<R> Replay<R> {
     /// The current block: the last BLOCK record applied.
     pub fn block(&self) -> Option<&Block> {
         self.block.as_ref()
+    }
+
+    /// `true` once every record of the file has been read and applied.
+    ///
+    /// After [`Replay::run_until`] it means the file holds no BLOCK later
+    /// than the moment asked: the book is the file's last, as of
+    /// [`Replay::block`], which can be well before that moment (a file cut
+    /// short), and the file does not show what changed after. It stays
+    /// `false` after an error: a truncated or damaged file was not read to
+    /// its end.
+    pub fn at_end(&self) -> bool {
+        self.exhausted && self.pending.is_none()
     }
 
     /// What the last trade applied did, in an outcome file with both books;

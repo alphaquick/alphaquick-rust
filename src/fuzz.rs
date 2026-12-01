@@ -132,6 +132,7 @@ fn exercise(data: &[u8]) {
 
     let mut replay = Replay::new(data);
     let _ = replay.run_until(T0);
+    let _ = replay.at_end();
     while let Ok(Some(record)) = replay.next_record() {
         if let Record::Order(o) = &record {
             let _ = as_placed(o.side, o.price, o.flags);

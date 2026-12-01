@@ -9,6 +9,8 @@
 //! is the last known, out of date. For an order-log file it also lists the
 //! first orders in the queue at the best bid and the best ask, with their
 //! accounts (for a HIP-4 outcome market, the queue of each side's book).
+//! When the file ends before the moment asked (a file cut short), it says
+//! from when the book shown is.
 
 use std::fs::File;
 use std::path::Path;
@@ -186,6 +188,15 @@ fn l2_book(path: &Path, until: Option<i64>, args: &Args) -> Result<(), Box<dyn s
             book
         }
     };
+    if let (Some(until), Some(time)) = (until, book.time()) {
+        if book.at_end() && time < until {
+            println!(
+                "(the file's last book update is at {} UTC, before the moment asked: the book \
+                 below is as of then, and the file does not show whether it changed after)",
+                UtcDateTime::from_ticks(time)
+            );
+        }
+    }
     match (&lines, book.gap()) {
         (_, Some(gap)) => println!(
             "NOT KNOWN: the feed broke at {} UTC ({}) and the book was not seeded again \
@@ -226,6 +237,14 @@ fn orderlog_book(
         );
     } else {
         println!("no block applied yet: the book at 00:00 UTC");
+    }
+    if let (Some(until), Some(block)) = (until, replay.block()) {
+        if replay.at_end() && block.time < until {
+            println!(
+                "(that is the file's last block, before the moment asked: the book below is \
+                 as of then, and the file does not show whether it changed after)"
+            );
+        }
     }
     let book = replay.book();
     let bids = book.depth(Side::Bid, args.levels);

@@ -400,18 +400,28 @@ impl<R: Read> Reader<R> {
     /// The book as it stood at a moment (ticks): every depth update of the
     /// file up to `until`, and the gaps up to it, with or without the
     /// uncross rule. See [`book_at`].
+    ///
+    /// When the file holds no depth update later than `until`, the book is
+    /// the file's last and [`L2Book::at_end`] is `true`: it is as of
+    /// [`L2Book::time`], which can be well before the moment asked (a file
+    /// cut short, a day whose recording stops early).
     pub fn book_at(self, until: i64, uncross: bool) -> Result<L2Book> {
         let mut book = L2Book::new().with_uncross(uncross);
+        let mut at_end = true;
         for event in self {
             match event? {
                 // Only depth updates decide where the book ends: a trade the
                 // venue stamped later must not stop it early.
-                Event::Depth(update) if update.time > until => break,
+                Event::Depth(update) if update.time > until => {
+                    at_end = false;
+                    break;
+                }
                 Event::Depth(update) => book.apply(&update),
                 Event::Gap(gap) if gap.time <= until => book.apply_gap(&gap),
                 _ => {}
             }
         }
+        book.at_end = at_end;
         Ok(book)
     }
 
@@ -500,6 +510,8 @@ pub struct L2Book {
     time: Option<i64>,
     /// The gap the book is in, since the last Clear.
     gap: Option<Gap>,
+    /// Set by [`Reader::book_at`]: the file ran out before the moment asked.
+    at_end: bool,
 }
 
 impl Default for L2Book {
@@ -519,6 +531,7 @@ impl L2Book {
             consistent: true,
             time: None,
             gap: None,
+            at_end: false,
         }
     }
 
@@ -669,6 +682,17 @@ impl L2Book {
     pub fn time(&self) -> Option<i64> {
         self.time
     }
+
+    /// `true` for a book made by [`Reader::book_at`] (or [`book_at`]) when
+    /// the file ran out first: it holds no depth update later than the moment
+    /// asked. The book is then the file's last, as of [`L2Book::time`], which
+    /// can be well before that moment (a file cut short, a recording that
+    /// stops early), and the file does not show whether the venue's book
+    /// changed after. `false` for a book that stopped at a later update, and
+    /// for one you apply the updates to yourself.
+    pub fn at_end(&self) -> bool {
+        self.at_end
+    }
 }
 
 /// The book as it stood at a moment: every depth update of the file up to and
@@ -679,6 +703,10 @@ impl L2Book {
 /// Only depth updates decide that: trades are stamped from another clock and
 /// one stamped later does not stop it. The book may be in the middle of a
 /// transaction; check [`L2Book::is_consistent`].
+///
+/// When the file holds no depth update later than `until`, the book is the
+/// file's last ([`L2Book::at_end`] is `true`) and stands as of
+/// [`L2Book::time`], not necessarily the moment asked.
 ///
 /// This reads the data file alone, so it cannot know whether the moment is
 /// in a gap. To find out, give the reader the continuity file and check
@@ -846,6 +874,25 @@ mod tests {
     }
 
     #[test]
+    fn a_side_that_empties_has_no_best_price() {
+        // The last ask is removed: the book has a bid and no ask, and does
+        // not go on showing the ask it had.
+        let mut book = L2Book::new();
+        book.apply(&update(1, 100 * P, P, BUY | CLEAR));
+        book.apply(&update(1, 101 * P, P, SELL | END_OF_TRANSACTION));
+        assert_eq!(book.spread(), Some(P));
+        book.apply(&update(2, 101 * P, 0, SELL | END_OF_TRANSACTION));
+        assert_eq!(book.best_bid(), Some((100 * P, P)));
+        assert_eq!(book.best_ask(), None);
+        assert_eq!((book.spread(), book.mid()), (None, None));
+        assert!(book.asks().is_empty() && book.depth(5).1.is_empty());
+        assert!(book.is_consistent() && book.is_known());
+        // It comes back with the next ask.
+        book.apply(&update(3, 102 * P, 2 * P, SELL | END_OF_TRANSACTION));
+        assert_eq!(book.best_ask(), Some((102 * P, 2 * P)));
+    }
+
+    #[test]
     fn book_at_stops_at_the_moment() {
         let data = container(
             &[
@@ -878,6 +925,39 @@ mod tests {
         assert_eq!(book.best_bid(), Some((100 * P, 2 * P)));
         assert_eq!(book.bids().len(), 2);
         assert_eq!(book.time(), Some(20));
+    }
+
+    #[test]
+    fn book_at_says_when_the_file_ends_before_the_moment() {
+        let data = file_of(&[
+            depth(10, 100.0, 1.0, BUY | CLEAR | END_OF_TRANSACTION),
+            depth(20, 99.0, 1.0, BUY | END_OF_TRANSACTION),
+            l2_trade(40, 100.0, 1.0, 1, 1), // a later trade is not a later book
+        ]);
+        // A depth update later than the moment: the book is the moment's.
+        let book = book_at(&data[..], 15, false).unwrap();
+        assert!(!book.at_end());
+        assert_eq!(book.time(), Some(10));
+        // None later: the file's last book, as of its own time.
+        for until in [20, 30, 1_000_000] {
+            let book = book_at(&data[..], until, false).unwrap();
+            assert!(book.at_end(), "{until}");
+            assert_eq!(book.time(), Some(20));
+            assert_eq!(book.bids().len(), 2);
+        }
+        // An empty file ends before any moment; a book fed by hand never says so.
+        let empty = book_at(&container(&[], true)[..], 15, false).unwrap();
+        assert!(empty.at_end() && empty.time().is_none());
+        let mut by_hand = L2Book::new();
+        by_hand.apply(&update(10, 100 * P, P, BUY | CLEAR | END_OF_TRANSACTION));
+        assert!(!by_hand.at_end());
+        // The gaps of the continuity file do not change it.
+        let continuity = lines(&[("seed", "day_roll", 0), ("gap", "disconnect", 0)]);
+        let book = Reader::new(&data[..])
+            .with_continuity(&continuity)
+            .book_at(1_000_000, false)
+            .unwrap();
+        assert!(book.at_end());
     }
 
     /// A continuity file: `seed` and `gap` lines at Unix milliseconds.

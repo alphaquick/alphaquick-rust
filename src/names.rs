@@ -56,21 +56,27 @@ const MAX_NAME: usize = 80;
 const MAX_OUTCOME_NAME: usize = 255 - "_HLC_YYYYMMDD.bin.lz4".len();
 
 /// L2 venue codes, longest first. A venue not listed yet is still read,
-/// with the last part of the name as its code.
+/// with the last part of the name as its code. The options venues of the L2
+/// Options dataset (`*_OPTIONS`) are included.
 pub const L2_VENUES: &[&str] = &[
     "BINANCE_BBO_COINM",
     "BINANCE_BBO_USDM",
     "BINANCE_BBO_SPOT",
     "HYPERLIQUID_NODE",
+    "DERIBIT_OPTIONS",
+    "BINANCE_OPTIONS",
     "HYPERLIQUID_BBO",
     // not a published code (the venue is HYPERLIQUID_BBO); read for files named so by hand
     "HYPERLIQUID_bbo",
+    "BYBIT_OPTIONS",
     "BYBIT_INVERSE",
     "BINANCE_COINM",
     "BINANCE_USDM",
     "BINANCE_SPOT",
+    "OKX_OPTIONS",
     "BINANCE_HFT",
     "HYPERLIQUID",
+    "DERIBIT",
     "BINANCE",
     "BITHUMB",
     "LIGHTER",
@@ -490,6 +496,42 @@ mod tests {
                 "HYPERLIQUID_BBO",
             ),
             ("KRW-BTC_UPBIT_20261101.bin.lz4", "KRW-BTC", "UPBIT"),
+            (
+                "BTC-PERPETUAL_DERIBIT_20261101.bin.lz4",
+                "BTC-PERPETUAL",
+                "DERIBIT",
+            ),
+            (
+                "AAPL_USDC-PERPETUAL_DERIBIT_20261101.bin.lz4",
+                "AAPL_USDC-PERPETUAL",
+                "DERIBIT",
+            ),
+            // L2 Options: the venue code has an underscore, and so do Deribit's USDC contracts
+            (
+                "BTC-25DEC26-100000-C_DERIBIT_OPTIONS_20261101.bin.lz4",
+                "BTC-25DEC26-100000-C",
+                "DERIBIT_OPTIONS",
+            ),
+            (
+                "AVAX_USDC-10DEC26-5d2-C_DERIBIT_OPTIONS_20261101.bin.lz4",
+                "AVAX_USDC-10DEC26-5d2-C",
+                "DERIBIT_OPTIONS",
+            ),
+            (
+                "BTC-10DEC26-38000-C-USDT_BYBIT_OPTIONS_20261101.bin.lz4",
+                "BTC-10DEC26-38000-C-USDT",
+                "BYBIT_OPTIONS",
+            ),
+            (
+                "BNB-261208-365-C_BINANCE_OPTIONS_20261101.bin.lz4",
+                "BNB-261208-365-C",
+                "BINANCE_OPTIONS",
+            ),
+            (
+                "BTC-USD-261208-30000-C_OKX_OPTIONS_20261101.bin.lz4",
+                "BTC-USD-261208-30000-C",
+                "OKX_OPTIONS",
+            ),
             ("ABC_NEWVENUE_20261101.bin.lz4", "ABC", "NEWVENUE"),
             ("ABCOKX_20261101.bin.lz4", "ABCOKX", ""),
         ];

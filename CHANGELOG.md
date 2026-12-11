@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Options and Deribit file names.** `names::parse_l2_name` knows the venue
+  codes of the L2 Options dataset (`DERIBIT_OPTIONS`, `BINANCE_OPTIONS`,
+  `BYBIT_OPTIONS`, `OKX_OPTIONS`) and `DERIBIT`. Before,
+  `BTC-25DEC26-100000-C_DERIBIT_OPTIONS_20261208.bin.lz4` read as the
+  instrument `BTC-25DEC26-100000-C_DERIBIT` on a venue `OPTIONS`.
+
 ## 0.3.2 (2026-12-01)
 
 - `L2Book::at_end()` (set by `l2::Reader::book_at` and `l2::book_at`) and

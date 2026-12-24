@@ -32,13 +32,13 @@ feature `wallets` adds `lz4_flex`'s frame decoder (and its `twox-hash`).
 ## Install
 
 Until the crate is published on crates.io, add it from GitHub, pinned to a
-release tag (`v0.3.2`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
+release tag (`v0.3.3`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
 
 ```toml
 [dependencies]
-alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.2" }
+alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.3" }
 # with the wallet file reader:
-# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.2", features = ["wallets"] }
+# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.3", features = ["wallets"] }
 ```
 
 Without `tag`, Cargo takes the newest commit of `main` once and keeps it in
@@ -269,9 +269,12 @@ day's `HIP4/` folder), `replay.last_trade_kind()` says whether a trade
 exchanged tokens on one book, minted a pair or merged one, or was a system
 print (`TradeKind::System`: a settlement or outcome action), and
 `outcome::as_placed` turns an order back into the side and price it was
-placed at. Both books share the price levels, but an order of one book is
-never ahead of an order of the other: `queue_position` counts only the
-order's own book, and `queue_of_book` lists one book's queue.
+placed at. Both books share the price levels and the queue at each price,
+in Hyperliquid's price-side-time order: the orders placed as sells are ahead
+of the orders placed as buys, each group by arrival (at a bid the second
+side's sells, then the first side's buys; at an ask the first side's sells,
+then the second side's buys). `queue` lists it, `queue_position` counts every
+order ahead in it, and `queue_of_book` keeps one book's orders.
 
 ### Lower levels
 

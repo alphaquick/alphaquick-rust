@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-24)
 
+- **HIP-4 queue order is the exchange's.** At one price of an outcome market
+  the orders placed as sells are ahead of the orders placed as buys of the
+  other side's book (Hyperliquid's price-side-time priority), whatever their
+  arrival. `OrderBook::queue` lists both books in that order (it listed them
+  by arrival), `queue_position` counts every order ahead in it (it counted
+  only the order's own book, which left out the sells ahead of a buy), new
+  `RestingOrder::placed_as_sell`; `queue_of_book` still keeps one book. The
+  `book_at` example prints one queue with each order as placed. On the
+  outcome markets of 24 November and 23 December 2026 the makers each taker
+  order filled were the front of this queue, apart from orders placed later
+  in the same block than the taker.
 - **Options and Deribit file names.** `names::parse_l2_name` knows the venue
   codes of the L2 Options dataset (`DERIBIT_OPTIONS`, `BINANCE_OPTIONS`,
   `BYBIT_OPTIONS`, `OKX_OPTIONS`) and `DERIBIT`. Before,

@@ -60,6 +60,13 @@ impl RestingOrder {
     pub fn on_second_book(&self) -> bool {
         self.flags & ORDER_SECOND_SIDE != 0
     }
+
+    /// The order was placed as a sell. An order of the second side's book is
+    /// written in the first side's terms, side flipped, so as placed it is on
+    /// the other side ([`crate::outcome::as_placed`]).
+    pub fn placed_as_sell(&self) -> bool {
+        (self.side == Side::Ask) != self.on_second_book()
+    }
 }
 
 /// One price of one side, as [`OrderBook::depth`] reports it.
@@ -140,12 +147,16 @@ struct Level {
 /// are not allowed).
 ///
 /// In a HIP-4 outcome file both books of the outcome share the levels (in
-/// the first side's terms), but an order of one book is never ahead of an
-/// order of the other: [`queue_position`](OrderBook::queue_position) counts
-/// only the orders of the order's own book (same
-/// [`ORDER_SECOND_SIDE`](super::ORDER_SECOND_SIDE) flag), and
-/// [`queue_of_book`](OrderBook::queue_of_book) lists one book's queue. Other
-/// files never set that flag, so for them this changes nothing.
+/// the first side's terms), and the queue at a price is Hyperliquid's
+/// price-side-time order: the orders placed as sells are ahead of the orders
+/// placed as buys, each group by arrival ("the resting sell orders are sorted
+/// before all resting buy dual orders"). At a bid that is the second side's
+/// sells, then the first side's buys; at an ask the first side's sells, then
+/// the second side's buys. [`queue`](OrderBook::queue) and
+/// [`queue_position`](OrderBook::queue_position) follow that order, and
+/// [`queue_of_book`](OrderBook::queue_of_book) keeps one book's orders. Other
+/// files never set [`ORDER_SECOND_SIDE`](super::ORDER_SECOND_SIDE): every order
+/// at a price has one side, so for them this is arrival order.
 #[derive(Clone, Debug, Default)]
 pub struct OrderBook {
     orders: IdMap<RestingOrder>,
@@ -394,21 +405,27 @@ impl OrderBook {
     /// This includes orders filled down to size 0 whose removal event has
     /// not been applied yet (it follows in the same block); skip them with
     /// `.filter(|o| o.size > 0)` if you do not want them. In a HIP-4 outcome
-    /// file this lists the orders of both books at the price, by arrival; use
-    /// [`OrderBook::queue_of_book`] for the queue of one book.
+    /// file this lists the orders of both books at the price, the orders
+    /// placed as sells first; [`OrderBook::queue_of_book`] keeps one book's.
     pub fn queue(&self, side: Side, price: i64) -> impl Iterator<Item = &RestingOrder> + '_ {
-        self.levels_of(side)
-            .get(&price)
-            .into_iter()
-            .flat_map(|level| level.queue.values())
-            .filter_map(|oid| self.orders.get(oid))
+        let level = self.levels_of(side).get(&price);
+        let placed = move |sells: bool| {
+            level
+                .into_iter()
+                .flat_map(|level| level.queue.values())
+                .filter_map(|oid| self.orders.get(oid))
+                .filter(move |order| order.placed_as_sell() == sells)
+        };
+        placed(true).chain(placed(false))
     }
 
-    /// The queue of one side book of a HIP-4 outcome file at a price (in the
+    /// The orders of one side book of a HIP-4 outcome file at a price (in the
     /// first side's terms), front first: the orders of the second side's book
     /// when `second_book` is `true` (those with
-    /// [`ORDER_SECOND_SIDE`](super::ORDER_SECOND_SIDE)), else the others.
-    /// In other files every order is on the first book.
+    /// [`ORDER_SECOND_SIDE`](super::ORDER_SECOND_SIDE)), else the others. The
+    /// other book's orders placed as sells are still ahead of this book's
+    /// buys; [`OrderBook::queue`] lists both. In other files every order is on
+    /// the first book.
     pub fn queue_of_book(
         &self,
         side: Side,
@@ -421,21 +438,29 @@ impl OrderBook {
 
     /// `(orders_ahead, size_ahead)` of a resting order in its price's queue,
     /// or `None` when it is not in the book. Orders ahead filled down to size
-    /// 0 (still listed until their removal) are not counted, nor, in a HIP-4
-    /// outcome file, the orders of the other side's book. Queue order is
-    /// exact except among orders placed within 400 ms of each other (see
+    /// 0 (still listed until their removal) are not counted. In a HIP-4
+    /// outcome file both books count: an order placed as a buy has every
+    /// order placed as a sell at its price ahead of it. Queue order is exact
+    /// except among orders placed within 400 ms of each other (see
     /// [queue order](OrderBook#queue-order)).
     pub fn queue_position(&self, oid: u64) -> Option<(usize, i64)> {
         let order = self.orders.get(&oid)?;
         let level = self.levels_of(order.side).get(&order.price)?;
-        let book = order.flags & ORDER_SECOND_SIDE;
+        let sell = order.placed_as_sell();
+        // A sell has only earlier sells ahead; a buy every sell and the earlier buys.
+        let last = if sell { order.seq } else { u64::MAX };
         let mut ahead = 0;
         let mut size: i64 = 0;
-        for other in level.queue.range(..order.seq).map(|(_, oid)| oid) {
+        for other in level.queue.range(..last).map(|(_, oid)| oid) {
             let Some(other) = self.orders.get(other) else {
                 continue;
             };
-            if other.size > 0 && other.flags & ORDER_SECOND_SIDE == book {
+            let in_front = if other.placed_as_sell() == sell {
+                other.seq < order.seq
+            } else {
+                other.placed_as_sell()
+            };
+            if in_front && other.size > 0 {
                 ahead += 1;
                 size = size.saturating_add(other.size);
             }

@@ -784,10 +784,11 @@ fn system_prints() {
 }
 
 #[test]
-fn outcome_queues_are_kept_per_side_book() {
+fn outcome_queue_puts_sells_ahead_of_buys() {
     // At the mirrored price 0.40 (first side's terms), bids of the first
     // book (buys of Yes) and of the second (sells of No at 0.60) share the
-    // level, but an order of one book is never ahead of an order of the other.
+    // level. Hyperliquid's priority is price-side-time: the sells of No are
+    // ahead of the buys of Yes, whatever their arrival.
     let mut book = OrderBook::new();
     book.insert(1, Side::Bid, 40_000_000, P, 1, 0);
     book.insert(2, Side::Bid, 40_000_000, 2 * P, 2, SECOND);
@@ -800,7 +801,7 @@ fn outcome_queues_are_kept_per_side_book() {
         4,
         SECOND | ORDER_REDUCE_ONLY,
     );
-    assert_eq!(queue_oids(&book, Side::Bid, 40_000_000), vec![1, 2, 3, 4]);
+    assert_eq!(queue_oids(&book, Side::Bid, 40_000_000), vec![2, 4, 1, 3]);
     let first: Vec<u64> = book
         .queue_of_book(Side::Bid, 40_000_000, false)
         .map(|o| o.oid)
@@ -810,12 +811,21 @@ fn outcome_queues_are_kept_per_side_book() {
         .map(|o| o.oid)
         .collect();
     assert_eq!((first, second), (vec![1, 3], vec![2, 4]));
-    assert_eq!(book.queue_position(3), Some((1, P)));
-    assert_eq!(book.queue_position(4), Some((1, 2 * P)));
     assert_eq!(book.queue_position(2), Some((0, 0)));
+    assert_eq!(book.queue_position(4), Some((1, 2 * P)));
+    assert_eq!(book.queue_position(1), Some((2, 6 * P)));
+    assert_eq!(book.queue_position(3), Some((3, 7 * P)));
     assert!(book.get(4).unwrap().on_second_book() && !book.get(3).unwrap().on_second_book());
+    assert!(book.get(4).unwrap().placed_as_sell() && !book.get(3).unwrap().placed_as_sell());
     // The level itself is both books together.
     assert_eq!(book.depth(Side::Bid, 1), vec![level(40_000_000, 10 * P, 4)]);
+
+    // At an ask the first side's sells are ahead of the second side's buys.
+    book.insert(5, Side::Ask, 41_000_000, P, 5, SECOND); // a buy of No at 0.59
+    book.insert(6, Side::Ask, 41_000_000, 2 * P, 6, 0); // a sell of Yes, placed later
+    assert_eq!(queue_oids(&book, Side::Ask, 41_000_000), vec![6, 5]);
+    assert_eq!(book.queue_position(5), Some((1, 2 * P)));
+    assert_eq!(book.queue_position(6), Some((0, 0)));
 }
 
 /// Account 1 long 2 at 100, account 2 short 2 at 100 at 00:00; then fills.

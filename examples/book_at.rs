@@ -255,40 +255,35 @@ fn orderlog_book(
     if args.queue == 0 {
         return Ok(());
     }
-    // In an outcome file both books share the levels, but each book has its
-    // own queue: an order of one is never ahead of an order of the other.
-    let books: Vec<(Option<bool>, String)> = match replay.outcome() {
-        Some(outcome) => vec![
-            (Some(false), format!(" on the {} book", outcome.sides[0])),
-            (Some(true), format!(" on the {} book", outcome.sides[1])),
-        ],
-        None => vec![(None, String::new())],
-    };
+    // In an outcome file both books share the levels and one queue: at each
+    // price the orders placed as sells are ahead of those placed as buys.
+    let sides = replay.outcome().map(|outcome| outcome.sides.clone());
     for (side, best) in [(Side::Bid, book.best_bid()), (Side::Ask, book.best_ask())] {
         let Some(best) = best else { continue };
-        for (second_book, which) in &books {
-            let queue: Vec<&orderlog::RestingOrder> = match second_book {
-                Some(second) => book.queue_of_book(side, best, *second).collect(),
-                None => book.queue(side, best).collect(),
+        println!(
+            "\nqueue at the best {side} {}, front first:",
+            format_fixed(best)
+        );
+        for (place, order) in book.queue(side, best).take(args.queue).enumerate() {
+            let address = replay
+                .address(order.user_id)
+                .map_or_else(|| "?".to_string(), |a| a.to_string());
+            let placed = match &sides {
+                Some(names) => {
+                    let (second, as_side, price) =
+                        alphaquick::outcome::as_placed(order.side, order.price, order.flags);
+                    let verb = if as_side == Side::Ask { "sell" } else { "buy" };
+                    let name = &names[usize::from(second)];
+                    format!("  {verb} {name} {}", format_fixed(price))
+                }
+                None => String::new(),
             };
-            if queue.is_empty() {
-                continue;
-            }
             println!(
-                "\nqueue at the best {side} {}{which}, front first:",
-                format_fixed(best)
+                "  {:>3}. {:>14}{placed}  {address}  oid {}",
+                place + 1,
+                format_fixed(order.size),
+                order.oid
             );
-            for (place, order) in queue.into_iter().take(args.queue).enumerate() {
-                let address = replay
-                    .address(order.user_id)
-                    .map_or_else(|| "?".to_string(), |a| a.to_string());
-                println!(
-                    "  {:>3}. {:>14}  {address}  oid {}",
-                    place + 1,
-                    format_fixed(order.size),
-                    order.oid
-                );
-            }
         }
     }
     if !replay.is_outcome() {

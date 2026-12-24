@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use alphaquick::continuity;
 use alphaquick::l2::{self, Event};
-use alphaquick::orderlog::{Reader, Record, Replay, DEX_SPOT, ORDER_SECOND_SIDE};
+use alphaquick::orderlog::{Reader, Record, Replay, Status, DEX_SPOT, ORDER_SECOND_SIDE};
 use alphaquick::outcome::TradeKind;
 use alphaquick::time::UtcDateTime;
 use alphaquick::{names, L2Book, OrderBook, Side};
@@ -277,36 +277,87 @@ fn hip4_outcome_market_with_both_books() {
         .count();
     assert!(second > 0 && second < book.len());
 
-    // HIP-4 markets allow no priority fees: makers fill from the front of
-    // their own book's queue (the rest were placed in the same block), and
-    // one queue for both books would put many of them behind.
-    assert_eq!(maker_fills_at_the_front(&path), EXPECTED_FRONTS);
+    // HIP-4 markets allow no priority fees, and each taker order's fills take
+    // the front of the exchange's queue at their price: the orders placed as
+    // sells first, then the orders placed as buys, each by arrival.
+    assert_eq!(sweeps_at_the_front(&path), EXPECTED_SWEEPS);
     let (blocks, crossings, _, _) = crossed_blocks(&path);
     assert_eq!((blocks, crossings), (15_106, 0));
 }
 
-const EXPECTED_FRONTS: (usize, usize, usize) = (1_738, 1_728, 923);
+const EXPECTED_SWEEPS: (usize, usize) = (1_358, 1_358);
 
-/// `(maker fills, makers at the front of their own book's queue, makers that
-/// would be at the front of one queue of both books)`, for the fills of
-/// resting orders other than system prints.
-fn maker_fills_at_the_front(path: &std::path::Path) -> (usize, usize, usize) {
-    let mut book = OrderBook::new();
-    let (mut fills, mut own, mut both) = (0, 0, 0);
-    for record in Reader::open(path).unwrap() {
-        let record = record.unwrap();
-        if let Record::Trade(trade) = &record {
-            let maker = trade.has_maker_oid() && !trade.is_system_print();
-            if let Some(maker) = book.get(trade.maker_oid).filter(|o| maker && o.size > 0) {
-                fills += 1;
-                own += usize::from(book.queue_position(maker.oid).unwrap().0 == 0);
-                let first = book.queue(maker.side, maker.price).find(|o| o.size > 0);
-                both += usize::from(first.map(|o| o.oid) == Some(maker.oid));
+/// `(sweeps, sweeps that took the front of the queue)`. A sweep is one taker
+/// order's fills of resting orders in one block (system prints left out); it
+/// took the front when it passed no order ahead of a maker it filled, leaving
+/// out orders removed in that block without a fill (self-trade prevention,
+/// cancels) and orders placed after the taker (a higher order id: the file
+/// can list them before the trades of their block). The day's first sweep is
+/// also checked: buys of No at 0.86824 filled the sells of No resting at the
+/// 0.13176 bid before the buys of Yes placed earlier.
+fn sweeps_at_the_front(path: &std::path::Path) -> (usize, usize) {
+    let records: Vec<Record> = Reader::open(path).unwrap().map(|r| r.unwrap()).collect();
+    let mut removed: HashMap<i64, Vec<u64>> = HashMap::new();
+    for record in &records {
+        if let Record::Order(order) = record {
+            if order.status.removes_order() && order.status != Status::FILLED {
+                removed.entry(order.time).or_default().push(order.oid);
             }
         }
-        book.apply(&record);
     }
-    (fills, own, both)
+    let mut book = OrderBook::new();
+    let (mut sweeps, mut front) = (0, 0);
+    let mut i = 0;
+    while i < records.len() {
+        let mut group = 1;
+        if let Record::Trade(trade) = &records[i] {
+            if trade.has_maker_oid()
+                && !trade.is_system_print()
+                && book.get(trade.maker_oid).is_some()
+            {
+                while let Some(Record::Trade(next)) = records.get(i + group) {
+                    if next.taker_oid != trade.taker_oid || next.time != trade.time {
+                        break;
+                    }
+                    group += 1;
+                }
+                let fills: Vec<u64> = records[i..i + group]
+                    .iter()
+                    .filter_map(|r| match r {
+                        Record::Trade(t) => Some(t.maker_oid),
+                        _ => None,
+                    })
+                    .collect();
+                let gone = removed.get(&trade.time);
+                let mut passed = 0;
+                for maker in fills.iter().filter_map(|oid| book.get(*oid)) {
+                    for other in book.queue(maker.side, maker.price) {
+                        if other.oid == maker.oid {
+                            break;
+                        }
+                        passed += usize::from(
+                            other.size > 0
+                                && !fills.contains(&other.oid)
+                                && !gone.is_some_and(|g| g.contains(&other.oid))
+                                && other.oid < trade.taker_oid,
+                        );
+                    }
+                }
+                if sweeps == 0 {
+                    let place = |oid| book.queue_position(oid).unwrap();
+                    assert_eq!(place(614_494_184_900), (0, 0));
+                    assert_eq!(place(614_491_683_517), (3, 637 * 100_000_000));
+                }
+                sweeps += 1;
+                front += usize::from(passed == 0);
+            }
+        }
+        for record in &records[i..i + group] {
+            book.apply(record);
+        }
+        i += group;
+    }
+    (sweeps, front)
 }
 
 /// `(blocks, blocks whose book is crossed at their end)`, the book at the

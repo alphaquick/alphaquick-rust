@@ -3,14 +3,18 @@ name = "alphaquick"
 version = "0.3.3"
 edition = "2021"
 rust-version = "1.81"
-description = "Read AlphaQuick market data files: L2 depth & trades and the Hyperliquid order log (.bin.lz4)."
+description = "Read AlphaQuick historical market data files (.bin.lz4): L2 order book depth and trades from Binance, Bybit, OKX, Deribit, Hyperliquid and others, and the Hyperliquid order log (L3) with accounts."
 license = "MIT"
 repository = "https://github.com/alphaquick/alphaquick-rust"
-documentation = "https://docs.alphaquick.io/data/libraries"
+homepage = "https://alphaquick.io"
+documentation = "https://docs.rs/alphaquick"
 readme = "README.md"
-keywords = ["market-data", "orderbook", "hyperliquid", "lz4", "trading"]
-categories = ["parser-implementations", "finance"]
-exclude = [".github/"]
+keywords = ["orderbook", "market-data", "tick-data", "hyperliquid", "binance"]
+categories = ["parser-implementations", "finance", "encoding"]
+# What the published crate holds: the sources, the examples and the tests (the
+# sample tests skip when the samples are not downloaded; tests/samples*.txt are
+# lists of URLs and SHA-256, not data).
+include = ["/src/", "/examples/", "/tests/", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [dependencies]
 # By default only the raw LZ4 block decoder is needed, in safe Rust and without allocation.

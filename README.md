@@ -1,10 +1,20 @@
 # alphaquick
 
-A Rust library that reads AlphaQuick market data files (`.bin.lz4`):
+A Rust library that reads [AlphaQuick](https://alphaquick.io) historical
+market data files (`.bin.lz4`): order book depth and trades, tick by tick,
+from Binance, Bybit, OKX, Deribit, Hyperliquid, Lighter, Aster, Upbit,
+Bithumb and the dYdX archive (L2), and the full Hyperliquid order log (L3),
+in which every order carries the account that placed it. Each file holds one
+instrument for one UTC day.
 
 - **L2 depth & trades**: every depth update and trade print of one
-  instrument for one UTC day, from Binance, Bybit, OKX, Hyperliquid and other
-  venues. File names look like `BTCUSDT_BINANCE_USDM_20261115.bin.lz4`; the
+  instrument for one UTC day, recorded by AlphaQuick from the exchange's own
+  feed: spot, perpetuals and dated futures on Binance, Bybit, OKX, Deribit,
+  Hyperliquid, Lighter, Aster, Upbit and Bithumb, and dYdX up to 26 October
+  2026. The listed options of Deribit, Binance, Bybit and OKX (L2 Options)
+  and Hyperliquid L2 History (Hyperliquid's book since April 2023, converted
+  from the recordings Hyperliquid publishes itself) are in the same file
+  format. File names look like `BTCUSDT_BINANCE_USDM_20261115.bin.lz4`; the
   continuity file next to each (`….continuity.jsonl`) says where the feed
   broke and the book is not known.
 - **Hyperliquid order log**: every order and every trade of one Hyperliquid
@@ -14,6 +24,30 @@ A Rust library that reads AlphaQuick market data files (`.bin.lz4`):
   type in each day: `PERPS/BTC_HLC_20261124.bin.lz4`, `HIP3/xyz_CL_…`,
   `SPOT/PURR_USDC_…` and `HIP4/<title>_id<outcome id>_…`. Each day also has a
   wallet file, `WALLETS_HLC_<day>.jsonl.lz4` (feature `wallets`).
+
+| Exchange | What the files hold |
+|---|---|
+| [Binance](https://alphaquick.io/datasets/binance) | USD-M and COIN-M futures and spot: the whole book and every trade; the top of the book (BBO) of every symbol; options |
+| [Bybit](https://alphaquick.io/datasets/bybit) | Linear and inverse contracts, top 50 levels a side, and trades; options |
+| [OKX](https://alphaquick.io/datasets/okx) | Spot, swaps and dated futures, top 5 levels a side, and trades; options |
+| [Deribit](https://alphaquick.io/datasets/deribit) | Perpetuals, dated futures and options: the whole book in 100 ms batches, and every trade except block trades |
+| [Hyperliquid](https://alphaquick.io/datasets/hyperliquid) | L2: main perpetuals and the `xyz` HIP-3 markets, top 20 levels a side, every trade, and the top of the book (BBO); Hyperliquid L2 History since April 2023, converted from Hyperliquid's own recordings |
+| [Hyperliquid order log](https://alphaquick.io/datasets/hyperliquid-order-log) | L3: every order and trade of perpetuals, HIP-3, spot and HIP-4 markets, with the account behind each order, and a wallet file a day |
+| [Lighter](https://alphaquick.io/datasets/lighter) | The whole book, and trades |
+| [Aster](https://alphaquick.io/datasets/aster) | The whole book, and trades as the exchange aggregates them |
+| [Upbit](https://alphaquick.io/datasets/upbit) | Spot markets in KRW, BTC and USDT: top 30 levels a side, and trades |
+| [Bithumb](https://alphaquick.io/datasets/bithumb) | Spot markets in KRW and BTC: top 15 levels a side, and trades |
+| [dYdX](https://alphaquick.io/datasets/dydx) | Archive, no longer recorded: 32 markets, the whole book and trades, May 2024 to October 2026 |
+
+Every dataset, with the first and newest day of each feed:
+[alphaquick.io/datasets](https://alphaquick.io/datasets). Free with no
+account: the [free samples](https://docs.alphaquick.io/data/overview#free-samples)
+(see [Examples](#examples)), and one file of the newest whole day of every
+feed, drawn anew each day
+([how it works](https://docs.alphaquick.io/data/overview#the-newest-day-free-every-day);
+the day's files are under `free_files_newest_day` in
+[coverage.json](https://alphaquick.io/datasets/coverage.json)). File formats,
+guides and the Data API: [docs.alphaquick.io](https://docs.alphaquick.io).
 
 The crate reads the container, decodes the records and rebuilds the books:
 a price-level book for L2 files, and an order-level book with the queue at

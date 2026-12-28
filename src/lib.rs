@@ -4,10 +4,13 @@
 //!
 //! * **L2 depth & trades** (`<INSTRUMENT>_<VENUE>_<YYYYMMDD>.bin.lz4`): every
 //!   depth update and trade print of one instrument for one UTC day, from
-//!   Binance, Bybit, OKX, Hyperliquid and other venues. Read them with
-//!   [`l2::Reader`] and rebuild the price-level book with [`L2Book`]. The
-//!   [`continuity`] file next to each says where the feed broke and the book
-//!   is not known.
+//!   Binance, Bybit, OKX, Deribit, Hyperliquid, Lighter, Aster, Upbit and
+//!   Bithumb, and dYdX up to 26 October 2026; the options of Deribit,
+//!   Binance, Bybit and OKX, and Hyperliquid L2 History (converted from the
+//!   recordings Hyperliquid publishes itself), are in the same format. Read
+//!   them with [`l2::Reader`] and rebuild the price-level book with
+//!   [`L2Book`]. The [`continuity`] file next to each says where the feed
+//!   broke and the book is not known.
 //! * **Hyperliquid order log** (`<YYYYMMDD>/<TYPE>/<NAME>_HLC_<YYYYMMDD>.bin.lz4`,
 //!   TYPE one of `PERPS`, `HIP3`, `SPOT`, `HIP4`; see [`names`]): every order
 //!   and every trade of one Hyperliquid instrument for a day, with accounts
@@ -84,7 +87,8 @@
 //!
 //! The format documentation:
 //! <https://docs.alphaquick.io/data/l2-depth-trades> and
-//! <https://docs.alphaquick.io/data/hyperliquid-order-log>.
+//! <https://docs.alphaquick.io/data/hyperliquid-order-log>. What each
+//! exchange's files hold, and the free files: <https://alphaquick.io/datasets>.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

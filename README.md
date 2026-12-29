@@ -65,20 +65,19 @@ feature `wallets` adds `lz4_flex`'s frame decoder (and its `twox-hash`).
 
 ## Install
 
-Until the crate is published on crates.io, add it from GitHub, pinned to a
-release tag (`v0.3.4`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
-
 ```toml
 [dependencies]
-alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.4" }
+alphaquick = "0.3"
 # with the wallet file reader:
-# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.4", features = ["wallets"] }
+# alphaquick = { version = "0.3", features = ["wallets"] }
 ```
 
-Without `tag`, Cargo takes the newest commit of `main` once and keeps it in
-your `Cargo.lock`; `cargo update -p alphaquick` moves it on. To change
-version, change the tag. The API reference is in the crate's doc comments:
-`cargo doc -p alphaquick --open` in your project.
+or `cargo add alphaquick` (`cargo add alphaquick --features wallets`). The
+crate is on [crates.io](https://crates.io/crates/alphaquick) and its API
+reference on [docs.rs](https://docs.rs/alphaquick); [CHANGELOG.md](CHANGELOG.md)
+says what each version changed. Every release is also a tag of this
+repository (`v0.3.5`), for a git dependency:
+`alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.5" }`.
 
 ## Quick start
 
@@ -463,6 +462,13 @@ large sample too) to make a missing sample fail its test, as CI does.
 `spot_order_log_purr_usdc`, `run_until_applies_blocks_and_runs_on_in_steps`,
 `hip4_outcome_market_with_both_books` and `l2_whole_day_with_its_gaps` read
 the small samples, `perpetual_positions_xyz_cl` the xyz:CL file.
+
+## Releasing
+
+A release is the version in `Cargo.toml` and `Cargo.lock`, its entry in
+`CHANGELOG.md` and the tag `v<version>`. `cargo publish` from that tag uploads
+it to crates.io, where a version can not be replaced; `cargo publish --dry-run`
+first packages the crate and builds the package without uploading it.
 
 ## License
 

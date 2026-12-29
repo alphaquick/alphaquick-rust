@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5 (2026-12-29)
+
+The first release on crates.io: `cargo add alphaquick`. The code is that of
+0.3.4 and reads every file the same way.
+
 ## 0.3.4 (2026-12-29)
 
 A review against 109 published files of 27 days (May 2023 to December 2026,

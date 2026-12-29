@@ -1,34 +1,47 @@
 //! The continuity file of an L2 data file: where the recorder seeded the book,
 //! and where the feed broke.
 //!
-//! Each L2 data file `<NAME>.bin.lz4` comes with `<NAME>.continuity.jsonl`
-//! ([`path_of`]): JSON Lines, one flat object per line, written by the
-//! recorder. [`read`] returns its [`Line`]s. Times are Unix milliseconds.
+//! An L2 data file `<NAME>.bin.lz4` that holds a book comes with
+//! `<NAME>.continuity.jsonl` ([`path_of`]): JSON Lines, one flat object per
+//! line, written by the recorder. A file with trades alone has none, nor
+//! have AlphaQuick's own recordings of days before 2026-07-31 (Hyperliquid
+//! L2 History has them for every day). [`read`] returns its [`Line`]s.
+//! Times are Unix milliseconds.
 //!
 //! * **`seed`** lines: a Clear transaction was written, and the book starts
-//!   again from a full copy. Reasons: `day_roll` (the first seed of the file,
-//!   at the start of the UTC day), `snapshot` (the venue's snapshot when the
-//!   recorder subscribed, also after a recorder restart), `resync` (the book
-//!   rebuilt after a gap); `legacy_seed` in files up to 2026-11-25, one each
-//!   time the recorder started on the file. **The `n`-th seed line describes
-//!   the `n`-th Clear transaction of the data file.**
-//! * **`gap`** lines (from 2026-11-26): the feed broke, and the book is
-//!   unknown from here to the next seed. The data file holds no depth updates
-//!   of the instrument in between, so a book rebuilt from it stays frozen at
-//!   its last state, which is out of date; trades can continue. Reasons:
-//!   `disconnect`, `sequence`, `crossed` (dYdX left the book crossed),
-//!   `unparsable` (a book the format cannot hold), `shutdown` (the recorder
-//!   was stopped; the `snapshot` seed after its restart ends the gap)
-//!   ([`crate::l2::GapReason`]). Fields: `kind`,
-//!   `reason`, `ordinal`, `exchange`, `symbol`, `received_at_ms`,
-//!   `written_at_ms`.
-//! * Files up to 2026-11-25 have, for the venues, only `legacy_seed` lines:
-//!   that recorder did not detect lost messages, so there are no gaps even
-//!   where data is missing. Files of the node venues (`HYPERLIQUID_NODE_*`)
-//!   can also hold `incident`, `gap` (with `detected_at_ms`,
-//!   `last_good_ordinal` and `clear_ordinal`, written after the seed that
-//!   ends it), `no_loss`, `resume_complete` and `writer_failure` lines;
-//!   `no_loss` and `resume_complete` mean nothing was lost.
+//!   again from a full copy. Reasons: `day_roll` (the book carried over into
+//!   a new UTC day's file), `snapshot` (the venue's snapshot when the
+//!   recorder subscribed, also after a recorder restart, or one the venue
+//!   sent on its own), `resync` (the book rebuilt after a gap);
+//!   `legacy_seed` in files up to 2026-11-25, one each time the recorder
+//!   started on the file. **The `n`-th seed line describes the `n`-th Clear
+//!   transaction of the data file.**
+//! * **`gap`** lines: the feed broke, and the book is unknown from here to
+//!   the next seed. The data file holds no depth updates of the instrument
+//!   in between, so a book rebuilt from it stays frozen at its last state,
+//!   which is out of date; trades can continue. Reasons: `disconnect`,
+//!   `sequence`, `unparsable` (a book the format cannot hold), `shutdown`
+//!   (the recorder was stopped; the `snapshot` seed after its restart ends
+//!   the gap), `delisted` (the venue no longer lists the instrument: no data
+//!   was lost), and in Hyperliquid L2 History `aws_recording_gap` (a break
+//!   in the recording Hyperliquid publishes, with `gap_to_ms`)
+//!   ([`crate::l2::GapReason`]). Fields: `kind`, `reason`, `ordinal`,
+//!   `exchange`, `symbol`, `received_at_ms`, `written_at_ms`. `ordinal` is
+//!   the number of depth transactions written when the feed broke, counted
+//!   as the seeds' `ordinal` is, so the gap lies right after that
+//!   transaction.
+//! * AlphaQuick's own recordings mark gaps from 2026-11-26. Their files up
+//!   to 2026-11-25 have, for the venues, only `legacy_seed` lines: that
+//!   recorder did not detect lost messages, so there are no gaps even where
+//!   data is missing. Files of the node venues (`HYPERLIQUID_NODE_*`) can
+//!   also hold `incident`, `gap` (with `detected_at_ms`, `last_good_ordinal`
+//!   and `clear_ordinal`, written after the seed that ends it), `no_loss`,
+//!   `resume_complete` and `writer_failure` lines; `no_loss` and
+//!   `resume_complete` mean nothing was lost.
+//! * A recorder that stops without closing its files (a crash) leaves no
+//!   gap line: a `snapshot` seed after the first line of a file can mean the
+//!   recorder restarted, with the book unknown from the last record before
+//!   it.
 //!
 //! The set of kinds, reasons and fields can grow: every line keeps all its
 //! key/value pairs ([`Line::fields`]), and unknown kinds are returned as they

@@ -9,8 +9,8 @@
 //!   Binance, Bybit and OKX, and Hyperliquid L2 History (converted from the
 //!   recordings Hyperliquid publishes itself), are in the same format. Read
 //!   them with [`l2::Reader`] and rebuild the price-level book with
-//!   [`L2Book`]. The [`continuity`] file next to each says where the feed
-//!   broke and the book is not known.
+//!   [`L2Book`]. The [`continuity`] file next to a file that holds a book
+//!   says where the feed broke and the book is not known.
 //! * **Hyperliquid order log** (`<YYYYMMDD>/<TYPE>/<NAME>_HLC_<YYYYMMDD>.bin.lz4`,
 //!   TYPE one of `PERPS`, `HIP3`, `SPOT`, `HIP4`; see [`names`]): every order
 //!   and every trade of one Hyperliquid instrument for a day, with accounts

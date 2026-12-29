@@ -22,6 +22,17 @@ use crate::outcome::{trade_kind, OutcomeInfo, TradeKind};
 /// where the previous call stopped. Nothing is read twice or skipped, and the
 /// end state is that of a single full run.
 ///
+/// The book is the exchange's at the end of each block, not between the
+/// records of one block: there it can still hold an order the exchange had
+/// already removed, and can be crossed. Read prices and queues when
+/// [`Replay::next_record`] returns a [`Record::Block`] (the book is then as
+/// the block before left it) or after [`Replay::run_until`], which always
+/// stops at the end of a block.
+///
+/// After an error (a truncated or damaged file) the replay reads no further:
+/// later calls return `Ok(None)` or `Ok(())` as at the end of a file, and
+/// [`Replay::at_end`] stays `false`.
+///
 /// ```no_run
 /// use alphaquick::orderlog::{Record, Replay};
 /// use alphaquick::outcome::TradeKind;
@@ -159,20 +170,23 @@ impl<R: Read> Replay<R> {
     /// first BLOCK record later than `until`, other than the first BLOCK of
     /// the file. The book is then as it stood at that moment.
     ///
-    /// Files start with META, USER records and the seed BLOCK the day starts
-    /// from, followed by the day-start SNAPORDERs; the first BLOCK and
-    /// everything up to the next one is always applied, so a moment before
-    /// the day starts gives the day-start book, never an empty one.
+    /// Files start with META (and OUTCOME, in an outcome file with both
+    /// books) and the seed BLOCK the day starts from, followed by the
+    /// day-start SNAPORDERs and POSITIONs, each account's USER record right
+    /// before the first record that names it; the first BLOCK and everything
+    /// up to the next one is always applied, so a moment before the day
+    /// starts gives the day-start book, never an empty one.
     ///
-    /// Blocks are the clock: other records can carry other times (a USER
-    /// record, written before the account's first use, keeps the time of the
-    /// block it first appears in), so they are always applied. The BLOCK
-    /// read past the moment is kept and applied first by the next call.
+    /// Blocks are the clock: every other record carries the time of its
+    /// block, and only BLOCK records decide where to stop. The BLOCK read
+    /// past the moment is kept and applied first by the next call.
     ///
     /// When the file holds no BLOCK later than `until`, every record is
     /// applied and [`Replay::at_end`] is `true`: the book is the file's
-    /// last, as of [`Replay::block`], which can be well before the moment
-    /// asked (a file cut short).
+    /// last, as of [`Replay::block`]. That can be well before the moment
+    /// asked: a file holds only the blocks in which something happened to
+    /// the instrument, so a quiet market's last block is long before the end
+    /// of the day, and a preview or a file cut short ends early.
     pub fn run_until(&mut self, until: i64) -> Result<()> {
         while let Some(record) = self.read()? {
             // The first block of the file is the seed block the day starts
@@ -379,10 +393,11 @@ impl<R> Replay<R> {
     ///
     /// After [`Replay::run_until`] it means the file holds no BLOCK later
     /// than the moment asked: the book is the file's last, as of
-    /// [`Replay::block`], which can be well before that moment (a file cut
-    /// short), and the file does not show what changed after. It stays
-    /// `false` after an error: a truncated or damaged file was not read to
-    /// its end.
+    /// [`Replay::block`], which can be well before that moment. In a whole
+    /// file nothing happened to the instrument after that block; in a
+    /// preview or a file cut exactly between two frames, the file does not
+    /// show what changed after. It stays `false` after an error: a truncated
+    /// or damaged file was not read to its end.
     pub fn at_end(&self) -> bool {
         self.exhausted && self.pending.is_none()
     }

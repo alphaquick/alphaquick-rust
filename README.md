@@ -15,8 +15,8 @@ instrument for one UTC day.
   and Hyperliquid L2 History (Hyperliquid's book since April 2023, converted
   from the recordings Hyperliquid publishes itself) are in the same file
   format. File names look like `BTCUSDT_BINANCE_USDM_20261115.bin.lz4`; the
-  continuity file next to each (`….continuity.jsonl`) says where the feed
-  broke and the book is not known.
+  continuity file next to a file that holds a book (`….continuity.jsonl`)
+  says where the feed broke and the book is not known.
 - **Hyperliquid order log**: every order and every trade of one Hyperliquid
   instrument for a day, with accounts and queue positions (Level 3), and in
   a perpetual market's file every account's position. This covers main
@@ -66,13 +66,13 @@ feature `wallets` adds `lz4_flex`'s frame decoder (and its `twox-hash`).
 ## Install
 
 Until the crate is published on crates.io, add it from GitHub, pinned to a
-release tag (`v0.3.3`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
+release tag (`v0.3.4`; the tags are the versions in [CHANGELOG.md](CHANGELOG.md)):
 
 ```toml
 [dependencies]
-alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.3" }
+alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.4" }
 # with the wallet file reader:
-# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.3", features = ["wallets"] }
+# alphaquick = { git = "https://github.com/alphaquick/alphaquick-rust", tag = "v0.3.4", features = ["wallets"] }
 ```
 
 Without `tag`, Cargo takes the newest commit of `main` once and keeps it in
@@ -118,12 +118,13 @@ fn main() -> alphaquick::Result<()> {
 }
 ```
 
-A `gap` line of the continuity file (from 26 November 2026) means the feed
-broke: the data file then holds no depth updates until the next Clear (a
-fresh copy of the book), only trades, so a rebuilt book stays frozen at its
-last state. `Reader::with_continuity` merges the gaps into the events
-(`Event::Gap`), placed by time between the Clears the continuity file's seed
-lines describe, and `L2Book::is_known()` is `false` from a gap to the next
+A `gap` line of the continuity file means the feed broke: the data file then
+holds no depth updates until the next Clear (a fresh copy of the book), only
+trades, so a rebuilt book stays frozen at its last state.
+`Reader::with_continuity` merges the gaps into the events (`Event::Gap`),
+each between the Clears the continuity file's seed lines describe: after
+every depth update of that stretch, and before the first trade at or after
+the gap's time. `L2Book::is_known()` is `false` from a gap to the next
 Clear. Read the book as the venue's only when
 `book.is_consistent() && book.is_known()`. Without the continuity file a
 reader cannot tell a stale book from a current one: download it with its
@@ -132,21 +133,39 @@ both; a link in the browser gives only the data file), or `continuity::read`
 fails with `…continuity.jsonl: No such file or directory`. It gives every
 line with all its fields, and accepts a last line the recorder was still
 writing. Gap reasons are `l2::GapReason`: `disconnect`, `sequence`,
-`unparsable`, `shutdown` (and `crossed`, `Other` for any other).
+`unparsable`, `shutdown`, `delisted` (the venue no longer lists the
+instrument: no data was lost), `aws_recording_gap` (Hyperliquid L2 History:
+a break in the recording Hyperliquid publishes), and `Other` for any other.
+
+Not every file has a continuity file, and not every loss is marked:
+
+- A file with trades alone has none (the HIP-3 and spot files of Hyperliquid
+  L2 History, for example), nor have AlphaQuick's own recordings of days
+  before 31 July 2026.
+- AlphaQuick's own recordings mark gaps from 26 November 2026. Earlier files
+  have seed lines only, even where data is missing, so `is_known()` stays
+  `true` in them.
+- A recorder that stopped without closing its files leaves no gap line: a
+  `snapshot` seed after the first line of a file can mean a restart, with
+  the book unknown from the last record before it.
 
 `Reader::book_at(ticks, uncross)` (or `l2::book_at(reader, ticks, uncross)`
 for the data file alone) gives the book at a moment; check `book.gap()`
 before you present it as the book at that moment. When the file has no depth
-update after the moment (it was cut short), `book.at_end()` is `true` and the
-book is the file's last, as of `book.time()`, which can be well before the
-moment. Trades whose price or
+update after the moment, `book.at_end()` is `true` and the book is the file's
+last, as of `book.time()`, which can be well before the moment: the book did
+not change again that day, or the file is a preview or was cut short. Trades
+whose price or
 volume is not positive are skipped, as the format says; the reader's
 `include_non_market(true)` keeps them. A trade's `trade_id` is its number
 in the file, given by the recorder, not the venue's trade id.
 
 #### Files up to 25 November 2026
 
-These were written by the previous recorder:
+AlphaQuick's own recordings (L2 Depth & Trades) up to that day were written
+by the previous recorder. (Hyperliquid L2 History has the same file names for
+its perpetuals and none of these limits: keep the two datasets in separate
+folders.)
 
 - **`BINANCE_USDM` and `ASTER` books are not reliable**: the venues' depth
   diffs were applied without their snapshot and sequence procedure, so levels
@@ -158,7 +177,15 @@ These were written by the previous recorder:
   off); from 26 November 2026 they are exact.
 - The trade number starts again at 1 after each recorder restart, so it can
   repeat within a file. `LIGHTER` files mark every trade as a buy (side 1).
+- Trades can be repeated: the recent trades a venue sends when a connection
+  opens were recorded again after each reconnect (`HYPERLIQUID`, `DYDX`,
+  `UPBIT`, `BITHUMB`, `LIGHTER`).
+- `BITHUMB` depth updates from 29 June 2026 carry no usable time (it decodes
+  to a date far outside the day; trade times are right), so `book_at` cannot
+  place a moment in those files: apply the records in file order instead.
 - The continuity files have no `gap` lines: lost messages were not detected.
+  Days before 31 July 2026 have no continuity file at all, and their files
+  hold no Clear: the rebuilt book starts empty and fills as levels change.
 
 ### Hyperliquid order log
 
@@ -202,7 +229,8 @@ the first BLOCK later than the moment, except the file's first BLOCK (the
 seed block the day-start orders follow), so a moment before the day gives the
 day-start book. When the file has no block after the moment, `replay.at_end()`
 is `true` and the book is the file's last, as of `replay.block()`, which can
-be well before the moment. Orders filled down to size 0, which stay listed
+be well before the moment: a file holds only the blocks in which something
+happened to the instrument. Orders filled down to size 0, which stay listed
 until their removal later in the same block, are not counted by `depth` and
 `queue_position`.
 
@@ -227,14 +255,18 @@ the block before. `Block::time_ns` is that block's time; every record's
 - Codes 250 to 252 are written by AlphaQuick's converter where the node logs
   nothing for a change the exchange made; their flags say why: a rebuilt
   order of a system account (251 with `ORDER_REBUILT`), a triggered stop or
-  take-profit that starts resting (251 without flags), a reduce-only cap
+  take-profit that starts resting, as a limit order at its price or the
+  unfilled rest of a market order (251 with neither `ORDER_REBUILT` nor
+  `ORDER_SNAPSHOT_FIX`; the order's own flags stay), a reduce-only cap
   shrink after the block's trades (252 with `ORDER_RO_CAP`), or a rare
   correction against a node snapshot (`ORDER_SNAPSHOT_FIX`).
 - `Trade::is_system_print()`: a trade booked without a match in the book
   (HIP-4 settlements and outcome actions, the settlement of a delisted
-  market, lending-pool liquidations, vault nettings). Hyperliquid's candles
+  market, lending-pool liquidations, vault nettings, auto-deleveraging and
+  positions taken over by Hyperliquid's liquidator). Hyperliquid's candles
   do not count them: leave them out of volume and price statistics if you
-  compare with those.
+  compare with those. The aggregated L2 view inside an order-log file
+  (`l2::Reader`) includes them without a mark.
 - Queue order is the order of the open events. It is exact except among
   orders at the same price placed within 400 ms of each other, where
   Hyperliquid's priority fees can put a later post-only order first (the fee
@@ -293,7 +325,8 @@ short of 120,000 at 92.8074). Spot and HIP-4 files are not rolled
 (`tracks_positions()` is `false`): their start positions are token balances.
 Perpetual files published before 29 November 2026 have no POSITION records;
 an account that held a position before its first fill there has
-`entry_known == false` until it goes flat.
+`entry_known == false` until it goes flat or changes side, and no `day_pnl`
+for the day (its closings before that are not in `realized`).
 
 #### HIP-4 outcome markets
 
@@ -339,9 +372,11 @@ order ahead in it, and `queue_of_book` keeps one book's orders.
 - `continuity` reads continuity files: `read`, `parse`, `Line::parse`.
 - `wallets` (feature `wallets`): `wallets::Reader` reads the day's wallet
   file, `WALLETS_HLC_<day>.jsonl.lz4` (one LZ4 frame of JSON lines: every
-  account with a balance at 00:00, its balances, sub-accounts, agents,
+  account with a balance at the start of the day, as of the exchange's last
+  snapshot before 00:00 UTC, with its balances, sub-accounts, agents,
   vaults, referrer and fee rates): `meta()` is the first line, and each
   item an account's line as JSON text, for the JSON crate of your choice.
+  A wallet file cut short ends in an `Error::Truncated`.
 
 ## Examples
 
@@ -368,8 +403,9 @@ cargo run --release --example book_at -- ~/Downloads/BTC_HYPERLIQUID_20261127.bi
 `info` and `book_at` work with L2 and order-log files. For an L2 file they
 read the continuity file next to it when there is one, and `book_at` says so
 when the moment is in a gap (the last command above is in one). `book_at`,
-`hip4` and `positions` also say when the file ends before the moment asked:
-the book shown is then the file's last. The free
+`hip4` and `positions` also say when the file holds nothing after the moment
+asked (a quiet market, a preview, a file cut short): the book shown is then
+the file's last. The free
 samples to try them on (no account needed; the folder in each name is where
 the file is on alphaquick.io, a download from the link is saved without it):
 

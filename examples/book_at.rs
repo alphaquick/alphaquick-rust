@@ -8,9 +8,10 @@
 //! and says so when the moment is in a gap: the feed broke and the book shown
 //! is the last known, out of date. For an order-log file it also lists the
 //! first orders in the queue at the best bid and the best ask, with their
-//! accounts (for a HIP-4 outcome market, the queue of each side's book).
-//! When the file ends before the moment asked (a file cut short), it says
-//! from when the book shown is.
+//! accounts (for a HIP-4 outcome market, the one queue both books share at
+//! that price, each order with the side and price it was placed at).
+//! When the file holds nothing after the moment asked (a quiet market, a
+//! preview, a file cut short), it says from when the book shown is.
 
 use std::fs::File;
 use std::path::Path;
@@ -192,7 +193,8 @@ fn l2_book(path: &Path, until: Option<i64>, args: &Args) -> Result<(), Box<dyn s
         if book.at_end() && time < until {
             println!(
                 "(the file's last book update is at {} UTC, before the moment asked: the book \
-                 below is as of then, and the file does not show whether it changed after)",
+                 below is as of then. In a whole file the book did not change again; a preview \
+                 or a file cut short does not show whether it did)",
                 UtcDateTime::from_ticks(time)
             );
         }
@@ -242,7 +244,8 @@ fn orderlog_book(
         if replay.at_end() && block.time < until {
             println!(
                 "(that is the file's last block, before the moment asked: the book below is \
-                 as of then, and the file does not show whether it changed after)"
+                 as of then. In a whole file nothing happened to the instrument after it; a \
+                 preview or a file cut short does not show what did)"
             );
         }
     }

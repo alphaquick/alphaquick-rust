@@ -60,7 +60,8 @@ pub struct AccountPosition {
     entry: i64,
     /// Realized PnL since 00:00 ×10⁸: (fill price − entry price) × closed
     /// size for a long, the opposite for a short, summed (Hyperliquid's
-    /// closed PnL).
+    /// closed PnL). Closings made while the entry was not known
+    /// ([`AccountPosition::entry_known`]) are not in it.
     pub realized: i64,
     /// The position at 00:00 ×10⁸ (its POSITION record; 0 without one).
     pub start_size: i64,
@@ -77,8 +78,12 @@ pub struct AccountPosition {
     /// records (perpetual files published before 29 November 2026) and the
     /// account held a position before its first fill, or a fill's start
     /// position disagreed with the rebuilt one (never in a published file).
-    /// It is known again once the position goes flat or through zero.
+    /// It is known again once the position goes flat or through zero; the
+    /// day's PnL ([`AccountPosition::day_pnl`]) stays unknown.
     pub entry_known: bool,
+    /// `false` once the entry was not known at some time of the day: the
+    /// day's realized PnL is then incomplete.
+    day_known: bool,
 }
 
 impl AccountPosition {
@@ -95,6 +100,7 @@ impl AccountPosition {
             leverage,
             fills: 0,
             entry_known: true,
+            day_known: true,
         }
     }
 
@@ -128,14 +134,24 @@ impl AccountPosition {
         Some(pnl(self.size, self.entry_notional(), mark))
     }
 
-    /// The 00:00 position's unrealized PnL ×10⁸ at a mark price (the 00:00 mark).
+    /// The 00:00 position's unrealized PnL ×10⁸ at a mark price (the 00:00
+    /// mark). In a file without POSITION records the 00:00 entry is not
+    /// known ([`AccountPosition::start_entry_notional`] is 0), and this is
+    /// the position's whole value at the mark, not a PnL.
     pub fn start_unrealized(&self, mark: i64) -> i64 {
         pnl(self.start_size, self.start_entry_notional, mark)
     }
 
     /// PnL since 00:00 ×10⁸: realized + unrealized at `mark` − unrealized of
-    /// the 00:00 position at `start_mark`.
+    /// the 00:00 position at `start_mark`. `None` when the entry is not
+    /// known now, or was not known at some time of the day (a file without
+    /// POSITION records, for an account that held a position before its
+    /// first fill): the day's realized PnL is then incomplete, also after
+    /// [`AccountPosition::entry_known`] is `true` again.
     pub fn day_pnl(&self, mark: i64, start_mark: i64) -> Option<i64> {
+        if !self.day_known {
+            return None;
+        }
         let now = self.unrealized(mark)?;
         Some(
             self.realized
@@ -178,6 +194,7 @@ impl AccountPosition {
         self.size = size;
         self.entry = 0;
         self.entry_known = false;
+        self.day_known = false;
     }
 }
 
@@ -239,5 +256,13 @@ mod tests {
         assert_eq!((lost.entry_price(), lost.unrealized(P)), (None, None));
         lost.fill(-4 * P, P);
         assert!(lost.entry_known && lost.size == 0 && lost.realized == 0);
+        // The closing was not counted: the day's PnL stays unknown, though
+        // the entry is known again.
+        assert_eq!((lost.unrealized(P), lost.day_pnl(P, P)), (Some(0), None));
+        lost.fill(2 * P, 3 * P);
+        assert_eq!(
+            (lost.unrealized(4 * P), lost.day_pnl(4 * P, P)),
+            (Some(2 * P), None)
+        );
     }
 }

@@ -272,8 +272,9 @@ fn a_moment_before_the_day_gives_the_day_start_book() {
 
 #[test]
 fn run_until_applies_user_records_whatever_their_time() {
-    // The USER records carry the time of a later block (as real files do),
-    // but are written before the first block.
+    // USER records with the time of a later block, written before the first
+    // block. Published files hold no such record (a USER record is in the
+    // block that first names the account); the replay must not depend on it.
     let data = capture_with_users_at(B3);
     let mut replay = Replay::new(&data[..]);
     replay.run_until(B1).unwrap();

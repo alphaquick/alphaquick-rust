@@ -50,7 +50,10 @@ pub struct RestingOrder {
     /// The order's flags, as its record carries them (e.g.
     /// [`super::ORDER_SECOND_SIDE`] in an outcome file).
     pub flags: u8,
-    /// Arrival number: lower is earlier, so further ahead in its price's queue.
+    /// Arrival number: lower is earlier, so further ahead in its price's
+    /// queue. In an outcome file that holds within the orders placed as
+    /// sells and within those placed as buys: the sells come first at a
+    /// price, whatever their number (see [`OrderBook::queue`]).
     pub seq: u64,
 }
 
@@ -171,7 +174,8 @@ impl OrderBook {
         OrderBook::default()
     }
 
-    /// Number of orders in the book.
+    /// Number of orders in the book, those filled down to size 0 and not
+    /// removed yet included (they go later in the same block).
     pub fn len(&self) -> usize {
         self.orders.len()
     }

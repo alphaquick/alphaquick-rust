@@ -10,7 +10,9 @@ use std::fmt;
 /// AlphaQuick's converter, not by Hyperliquid, where the node logs nothing for
 /// a change the exchange made; the order's flags say why (see
 /// [`Status::CORRECTION_RESTS`] and the `ORDER_*` flags in
-/// [`crate::orderlog`]). Unknown codes are kept as they are; the converter
+/// [`crate::orderlog`]). Unknown codes are kept as they are, and an order
+/// with one stays in the book as it was (a status is taken to remove an
+/// order only when [`Status::removes_order`] knows it does); the converter
 /// does not publish a day whose log holds a status it does not know.
 ///
 /// ```
@@ -112,10 +114,12 @@ impl Status {
     ///   account (Hyperliquidity `0xffff…ffff`, `0xfefe…fefe`), whose
     ///   placement the node never logs, rebuilt from its later events and
     ///   written first in the block it was placed in (about 40,000 a day);
-    /// * without [`super::ORDER_REBUILT`] or [`super::ORDER_SNAPSHOT_FIX`]: a
-    ///   triggered stop or take-profit limit order that starts resting, right
-    ///   after its `triggered` (Hyperliquid logs only that), with time in
-    ///   force Gtc;
+    /// * without [`super::ORDER_REBUILT`] or [`super::ORDER_SNAPSHOT_FIX`]
+    ///   (the order's own flags, such as [`super::ORDER_TRIGGER`], stay): a
+    ///   triggered stop or take-profit order that starts resting, either a
+    ///   limit order at its price or the unfilled rest of a market order,
+    ///   right after its `triggered` (Hyperliquid logs only that), with time
+    ///   in force Gtc;
     /// * with [`super::ORDER_SNAPSHOT_FIX`]: a correction against a node
     ///   snapshot, in a BLOCK of its own.
     pub const CORRECTION_RESTS: Status = Status(251);

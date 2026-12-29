@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.3.4 (2026-12-29)
+
+A review against 109 published files of 27 days (May 2023 to December 2026,
+every dataset): the readers and the Python package agree on every one of
+them. What it found:
+
+- **A gap never comes before a depth update of its own stretch.**
+  `l2::Reader::with_continuity` placed a gap before the first record at or
+  after the gap's time. In Hyperliquid L2 History a gap can carry the very
+  time of the last book before it, so that last update was applied to a book
+  already marked unknown (2 of 8 gaps in one file of 19 April 2026, 3 of 27
+  in one of 15 December 2026). A gap line's `ordinal` is the number of depth
+  transactions written when the feed broke, and the seed that ends the gap
+  has the next one, so no depth update lies between them: a gap now goes
+  after every depth update of its stretch and before the first trade at or
+  after its time (an old node line, with `clear_ordinal`, still goes by time
+  alone). A gap is no longer placed inside a depth transaction either, as
+  the Python package never did. `book_at` in such a gap now holds the last
+  update.
+- **A wallet file cut short is an error.** `wallets::Reader` read a file
+  that stops between two LZ4 blocks (an interrupted download) as a shorter
+  file, half the accounts and no error, because the frame decoder takes the
+  end of the input there for the end of the frame. The reader now checks the
+  frame's end mark: such a file ends in `Error::Truncated`, after every whole
+  line before the cut. A cut inside a block is `Error::Truncated` too (it
+  was `Error::Format`).
+- **`HYPERLIQUID_SPOT`**, the venue code of the spot pairs of Hyperliquid L2
+  History: `names::parse_l2_name("HYPE_USDC_HYPERLIQUID_SPOT_20261201.bin.lz4")`
+  gave the symbol `HYPE_USDC_HYPERLIQUID` on a venue `SPOT`.
+- `l2::GapReason::Delisted` (`delisted`: the venue no longer lists the
+  instrument, no data was lost) and `GapReason::AwsRecordingGap`
+  (`aws_recording_gap`, the breaks of Hyperliquid L2 History). Both read as
+  `Other` before.
+- `AccountPosition::day_pnl` is `None` for an account whose entry was not
+  known at some time of the day (a perpetual file without POSITION records,
+  published before 29 November 2026). It returned a number built on the
+  position's whole value once the position had gone flat.
+- `RawRecord::body` of a record shorter than a header is empty (it
+  panicked; a record read from a file is never that short).
+- The `info` example says when a file holds trades only (such a file has no
+  book and no continuity file) and counts seeds, not "snapshots start".
+- Documentation corrected where it did not match the files:
+  - a USER record is in the block that first names the account and carries
+    that block's time (the comments said it was written before the first
+    block with a later block's time);
+  - `at_end` after `book_at` and `run_until` does not mean the file was cut
+    short: a whole file of a quiet market also has nothing after the moment;
+  - a continuity file comes only with a file that holds a book, and
+    AlphaQuick's own recordings have none before 31 July 2026 and mark gaps
+    from 26 November 2026; Hyperliquid L2 History has a continuity file on
+    every day and none of the limits of the earlier files;
+  - known issues of files up to 25 November 2026 now name repeated trades
+    and the `BITHUMB` depth times;
+  - system prints include auto-deleveraging and positions taken over by the
+    liquidator, and the L2 view inside an order-log file, which every market
+    file carries, includes them without a mark;
+  - a 251 of a triggered order keeps the order's own flags and can be the
+    unfilled rest of a market order;
+  - the earlier order-log file names were published until 26 November 2026;
+    the day's `INSTRUMENTS` index is not among the files the catalogue
+    offers;
+  - the wallet file is the exchange's last snapshot before 00:00 UTC;
+  - record kinds of the order log are 16 to 23; an unknown status leaves the
+    book as it is; `OrderBook::len` counts orders at size 0; `seq` in an
+    outcome book.
+
 ## 0.3.3 (2026-12-24)
 
 - **HIP-4 queue order is the exchange's.** At one price of an outcome market

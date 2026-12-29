@@ -157,7 +157,7 @@ fn run_until_applies_blocks_and_runs_on_in_steps() {
         .to_ticks();
     let mut stepped = Replay::open(&path).unwrap();
     stepped.run_until(moment).unwrap();
-    // USER records carry the time of later blocks: they must not stop the replay.
+    // Only BLOCK records decide where the replay stops.
     let block = *stepped.block().expect("blocks before 12:00 were applied");
     assert!(block.time <= moment);
     assert!(!stepped.at_end(), "the file goes on after 12:00");

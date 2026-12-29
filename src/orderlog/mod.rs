@@ -1,13 +1,17 @@
 //! Hyperliquid order-log files (HLC): every order and trade of one instrument for one day.
 //!
 //! A file holds, in order: a [`Meta`] record (what the file is); for a HIP-4
-//! outcome market with both books, an [`Outcome`] record; the resting book at
+//! outcome market with both books, an [`Outcome`] record; the [`Block`] the
+//! day starts from (the last block before 00:00 UTC); the resting book at
 //! 00:00 UTC as [`SnapOrder`] records in queue order; in a perpetual market's
 //! file, every account's position at 00:00 as [`Position`] records; then
-//! each block of the day: a [`Block`] record followed by that block's
-//! [`Order`] events and [`Trade`]s. [`User`] records name each account before its first use.
-//! Record kinds 0 and 1 (an aggregated L2 view some files carry, read with
-//! [`crate::l2::Reader`]) and unknown kinds are skipped by [`Reader`].
+//! each block of the day in which something happened to the instrument: a
+//! [`Block`] record followed by that block's [`Order`] events and [`Trade`]s.
+//! A [`User`] record names each account right before the first record that
+//! refers to it. Record kinds 0 and 1 (the same day as an aggregated L2
+//! view, which every market file carries and [`crate::l2::Reader`] reads;
+//! its trades include the system prints, not marked there) and unknown kinds
+//! are skipped by [`Reader`].
 //!
 //! Inside a block the records come in this order: orders of system accounts
 //! placed in the block (251 with [`ORDER_REBUILT`]); the order events that do
@@ -235,11 +239,12 @@ pub struct Block {
     pub local_time_ns: u64,
 }
 
-/// An account. Each appears once, before the first record that refers to it.
+/// An account. Each appears once, right before the first record that refers
+/// to it, in the same block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct User {
-    /// Record time, ticks: the time of the block where the account is first
-    /// used, even though the record can be written earlier.
+    /// Record time, ticks: the time of the block the record is in, where the
+    /// account is first used.
     pub time: i64,
     /// A number local to the file.
     pub user_id: u32,
@@ -371,8 +376,11 @@ impl Trade {
     /// against a system account; in perpetual and spot files, the settlement
     /// of positions when a market is delisted (with status 26
     /// [`Status::DELISTED_CANCELED`] in the same block), lending-pool
-    /// liquidations and vault position nettings. The counter-order never
-    /// rests in a book, so do not expect to find it there. Hyperliquid's own
+    /// liquidations, vault position nettings, auto-deleveraging (a position
+    /// closed against an opposite one) and positions taken over by
+    /// Hyperliquid's liquidator (`0x4000…000a`). The counter-order never
+    /// rests in a book, so do not expect to find it there. A system print
+    /// moves both accounts' positions like any trade. Hyperliquid's own
     /// candles do not count system prints: leave them out of volume and price
     /// statistics (counts, volume, VWAP, high and low) when you compare them
     /// with the exchange's.

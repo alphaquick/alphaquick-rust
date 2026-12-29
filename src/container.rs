@@ -283,7 +283,7 @@ impl<R: Read> Iterator for Blocks<R> {
 /// One record as it is stored: its kind, its time and all its bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawRecord<'a> {
-    /// The record kind (L2: 0 depth update, 1 trade; order log: 16 to 22).
+    /// The record kind (L2: 0 depth update, 1 trade; order log: 16 to 23).
     pub kind: i16,
     /// The time in the header: 100 ns ticks since 0001-01-01 UTC.
     pub time: i64,
@@ -292,9 +292,10 @@ pub struct RawRecord<'a> {
 }
 
 impl<'a> RawRecord<'a> {
-    /// The record after its 12-byte header.
+    /// The record after its 12-byte header (empty when `bytes` is shorter
+    /// than a header, which a record read from a file never is).
     pub fn body(&self) -> &'a [u8] {
-        &self.bytes[HEADER_LEN..]
+        self.bytes.get(HEADER_LEN..).unwrap_or(&[])
     }
 }
 

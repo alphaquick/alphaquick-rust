@@ -6,15 +6,14 @@
 //! name, not found by splitting.
 //!
 //! Order-log files are published one folder per day and, inside it, one
-//! folder per market type (in R2 under `hyperliquid/hlc_v2/`):
+//! folder per market type:
 //!
 //! ```text
 //! <YYYYMMDD>/PERPS/<COIN>_HLC_<YYYYMMDD>.bin.lz4             main perpetuals: BTC, kPEPE
 //! <YYYYMMDD>/HIP3/<dex>_<COIN>_HLC_<YYYYMMDD>.bin.lz4        HIP-3 markets: xyz_NVDA is xyz:NVDA
 //! <YYYYMMDD>/SPOT/<BASE>_<QUOTE>_HLC_<YYYYMMDD>.bin.lz4      spot pairs: HYPE_USDC (@107), PURR_USDC
 //! <YYYYMMDD>/HIP4/<title>_id<outcome id>_HLC_<YYYYMMDD>.bin.lz4   HIP-4 outcome markets, both books
-//! <YYYYMMDD>/INSTRUMENTS_HLC_<YYYYMMDD>.json                 every file of the day, with its venue id
-//! <YYYYMMDD>/WALLETS_HLC_<YYYYMMDD>.jsonl.lz4                every account with a balance at 00:00
+//! <YYYYMMDD>/WALLETS_HLC_<YYYYMMDD>.jsonl.lz4                every account with a balance at the start of the day
 //! ```
 //!
 //! A HIP-4 market's title is written with `22:50` as `2250`, `$` left out
@@ -22,9 +21,10 @@
 //! numbers as `-`, never shortened
 //! (`BTC-touches-60000-by-2026-12-01-0000-UTC_id37348`). The name is a label
 //! to read: the venue's own id of a spot pair (`@107`) or of an outcome
-//! (`HIP4:<id>`) is the coin of the file's META record and is listed in
-//! `INSTRUMENTS_HLC_<YYYYMMDD>.json`. A HIP-4 market missing from the
-//! exchange's registry is `outcome_id<N>`.
+//! (`HIP4:<id>`) is the coin of the file's META record. (The converter also
+//! writes an index of the day, `INSTRUMENTS_HLC_<YYYYMMDD>.json`, which is
+//! not among the files the catalogue offers; no file needs it.) A HIP-4
+//! market missing from the exchange's registry is `outcome_id<N>`.
 //!
 //! The converter can also write, though no published day has them: a HIP-4
 //! side book apart from its outcome's file, `<title>_id<N>_side<S>` (the
@@ -34,10 +34,11 @@
 //!
 //! When a path has one of those folders, the folder says the market type
 //! ([`parse_orderlog_name`]); a bare name is read by its shape
-//! ([`orderlog_coin`]). Names of an earlier layout, which was not published,
-//! are still read: `_107` (the spot pair `@107`), `HIP4_<outcome id>[_<short
-//! name>]` (from a `hip4/` folder) and `#<outcome id><side>` (one side of an
-//! outcome market).
+//! ([`orderlog_coin`]). Names of earlier layouts are still read: `_107` (the
+//! spot pair `@107`) and `HIP4_<outcome id>[_<short name>]` (from a `hip4/`
+//! folder), as files were published until 26 November 2026, and
+//! `#<outcome id><side>` (one side of an outcome market, in the withdrawn
+//! first build). Such files should be downloaded again.
 //!
 //! Every function takes a file name or a path; only the last component is
 //! read, and for an order-log file the folder it is in.
@@ -56,13 +57,18 @@ const MAX_NAME: usize = 80;
 const MAX_OUTCOME_NAME: usize = 255 - "_HLC_YYYYMMDD.bin.lz4".len();
 
 /// L2 venue codes, longest first. A venue not listed yet is still read,
-/// with the last part of the name as its code. The options venues of the L2
-/// Options dataset (`*_OPTIONS`) are included.
+/// with the last part of the name as its code (so a new code with an
+/// underscore of its own reads wrong until it is listed: `X_NEW_CODE` gives
+/// the symbol `X_NEW` and the venue `CODE`). The options venues of the L2
+/// Options dataset (`*_OPTIONS`) and the spot venue of Hyperliquid L2 History
+/// (`HYPERLIQUID_SPOT`) are included.
 pub const L2_VENUES: &[&str] = &[
     "BINANCE_BBO_COINM",
     "BINANCE_BBO_USDM",
     "BINANCE_BBO_SPOT",
     "HYPERLIQUID_NODE",
+    // spot pairs of Hyperliquid L2 History: `HYPE_USDC_HYPERLIQUID_SPOT`
+    "HYPERLIQUID_SPOT",
     "DERIBIT_OPTIONS",
     "BINANCE_OPTIONS",
     "HYPERLIQUID_BBO",
@@ -90,7 +96,9 @@ pub const L2_VENUES: &[&str] = &[
 /// The parts of an L2 file name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct L2Name {
-    /// The venue's own symbol, e.g. `BTCUSDT` or `BTC-USDT-SWAP`.
+    /// The venue's own symbol as the file name writes it, e.g. `BTCUSDT`,
+    /// `BTC-USDT-SWAP`, `xyz_TSLA` (Hyperliquid's `xyz:TSLA`) or `HYPE_USDC`
+    /// (a spot pair of Hyperliquid L2 History).
     pub symbol: String,
     /// The venue code, e.g. `BINANCE_USDM`.
     pub venue: String,
@@ -105,8 +113,8 @@ pub struct L2Name {
 pub struct OrderLogName {
     /// Hyperliquid's name: `BTC`, `xyz:CL`, `PURR/USDC`, or `HIP4:<id>` for
     /// a HIP-4 outcome file (as its META says). A spot file is named by its
-    /// tokens, so `SPOT/HYPE_USDC` reads `HYPE/USDC`; the venue's `@107` is in
-    /// META and INSTRUMENTS. Names of the earlier layout read as before:
+    /// tokens, so `SPOT/HYPE_USDC` reads `HYPE/USDC`; the venue's `@107` is
+    /// the coin of the file's META. Names of the earlier layout read as before:
     /// `_107` is `@107`, `HIP4_<id>[_<short name>]` itself, and `#114220` is
     /// one side of an outcome, as files of the withdrawn first build named
     /// them.
@@ -277,9 +285,9 @@ fn hip3_coin(stem: &str) -> Option<(String, String)> {
 /// `(coin, market)` of the name part of an order-log file, read by its
 /// shape: `<title>_id<N>` is the outcome `HIP4:<N>`, `<dex>_<COIN>` (the dex
 /// in lower case) a HIP-3 market, `<BASE>_<QUOTE>` the spot pair
-/// `BASE/QUOTE` (a display name: the venue's `@N` is in the file's META and
-/// in INSTRUMENTS), anything else of letters, digits, dots and dashes a
-/// perpetual. [`orderlog_coin_in`] reads a name in its folder.
+/// `BASE/QUOTE` (a display name: the venue's `@N` is the coin of the file's
+/// META), anything else of letters, digits, dots and dashes a perpetual.
+/// [`orderlog_coin_in`] reads a name in its folder.
 pub fn orderlog_coin(stem: &str) -> Option<(String, String)> {
     if let Some(outcome) = outcome_coin(stem) {
         return Some(outcome);
@@ -411,18 +419,18 @@ pub fn parse_orderlog_name(name: impl AsRef<Path>) -> Option<OrderLogName> {
 /// `PURR_USDC` (the inverse of [`orderlog_coin`] for perpetuals, HIP-3
 /// markets and spot pairs named by their tokens). A spot pair the venue
 /// calls `@107` and a HIP-4 outcome are named by their tokens and their
-/// title, which the coin does not hold: take their names from
-/// `INSTRUMENTS_HLC_<YYYYMMDD>.json` (`orderlog_stem("@107")` gives the
-/// earlier layout's `_107`).
+/// title, which the coin does not hold: take their names from the
+/// catalogue's file list (`orderlog_stem("@107")` gives the earlier
+/// layout's `_107`).
 pub fn orderlog_stem(coin: &str) -> String {
     coin.replace([':', '@', '/'], "_")
 }
 
 /// The day (`YYYYMMDD`) of a wallet file, `WALLETS_HLC_<YYYYMMDD>.jsonl.lz4`,
 /// or `None`. A day of the order log has one, next to its folders: every
-/// account with a balance at the start of the day, as one LZ4 frame of JSON
-/// lines (not the container of the `.bin.lz4` files; see the format
-/// documentation).
+/// account with a balance at the start of the day (the exchange's last
+/// snapshot before 00:00 UTC), as one LZ4 frame of JSON lines (not the
+/// container of the `.bin.lz4` files; see the format documentation).
 pub fn parse_wallets_name(name: impl AsRef<Path>) -> Option<u32> {
     let name = base_name(name.as_ref())?;
     let digits = name
@@ -436,8 +444,10 @@ pub fn parse_wallets_name(name: impl AsRef<Path>) -> Option<u32> {
 }
 
 /// [`FileKind::OrderLog`], [`FileKind::Wallets`], [`FileKind::L2`] or
-/// `None`, from a file name. [`crate::detect`] tells from the file's first
-/// bytes instead.
+/// `None`, from a file name. A continuity file's name
+/// (`….continuity.jsonl`) gives [`FileKind::L2`], the dataset it belongs
+/// to, though it is not a data file ([`L2Name::continuity`] tells).
+/// [`crate::detect`] tells from the file's first bytes instead.
 pub fn file_kind(name: impl AsRef<Path>) -> Option<FileKind> {
     let name = name.as_ref();
     if parse_orderlog_name(name).is_some() {
@@ -489,6 +499,11 @@ mod tests {
                 "BTC_HYPERLIQUID_BBO_20261101.bin.lz4",
                 "BTC",
                 "HYPERLIQUID_BBO",
+            ),
+            (
+                "HYPE_USDC_HYPERLIQUID_SPOT_20261101.bin.lz4",
+                "HYPE_USDC",
+                "HYPERLIQUID_SPOT",
             ),
             (
                 "xyz_TSLA_HYPERLIQUID_BBO_20261101.bin.lz4",

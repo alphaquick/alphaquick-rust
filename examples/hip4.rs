@@ -128,7 +128,7 @@ fn run(path: &Path, at: Option<&str>, levels: usize) -> Result<(), Box<dyn std::
     let which = if at.is_none() {
         "the file's last block"
     } else if replay.at_end() {
-        "the file's last block: the file ends before the moment asked"
+        "the file's last block: it holds none after the moment asked"
     } else {
         "the last block before the moment"
     };

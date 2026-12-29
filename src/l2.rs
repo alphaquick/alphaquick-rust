@@ -10,18 +10,24 @@
 //!
 //! `volume` of a depth update is the new size at the level, not a change; 0
 //! removes the level. Order-log files carry the same day as an aggregated L2
-//! view in these two record kinds, so [`Reader`] reads them too.
+//! view in these two record kinds, so [`Reader`] reads them too; the trades
+//! of that view include the order log's system prints, which are not marked
+//! here (take trades from the order log's TRADE records to tell them apart).
 //!
-//! Prices and sizes are the venue's decimal numbers ×10⁸. Files up to
-//! 2026-11-25 hold them to **6 decimal places** (digits beyond 10⁻⁶ were cut
-//! off); from 2026-11-26 they are exact.
+//! Prices and sizes are the venue's decimal numbers ×10⁸. AlphaQuick's own
+//! recordings (L2 Depth & Trades) up to 2026-11-25 hold them to **6 decimal
+//! places** (digits beyond 10⁻⁶ were cut off); from 2026-11-26 they are
+//! exact. Hyperliquid L2 History is exact on every day.
 //!
-//! Each data file comes with a continuity file that lists every seed (Clear
-//! transaction) and, from 2026-11-26, every gap, where the feed broke and the
-//! book is unknown until the next seed. [`Reader::with_continuity`] merges
-//! the gaps into the events as [`Event::Gap`], and [`L2Book::apply_event`]
-//! then marks the book unknown ([`L2Book::is_known`]); see
-//! [`crate::continuity`].
+//! A data file that holds a book comes with a continuity file (a file with
+//! trades alone has none, nor have AlphaQuick's own recordings of days
+//! before 2026-07-31). It lists every seed (Clear transaction) and every
+//! gap, where the feed broke and the book is unknown until the next seed.
+//! AlphaQuick's own recordings mark gaps from 2026-11-26: earlier files
+//! have seeds only, even where data is missing.
+//! [`Reader::with_continuity`] merges the gaps into the events as
+//! [`Event::Gap`], and [`L2Book::apply_event`] then marks the book unknown
+//! ([`L2Book::is_known`]); see [`crate::continuity`].
 //!
 //! See <https://docs.alphaquick.io/data/l2-depth-trades#format-of-binlz4>.
 
@@ -131,13 +137,23 @@ pub enum GapReason {
     /// `sequence`: the venue's sequence numbers show a lost update.
     Sequence,
     /// `crossed`: dYdX's stream left the book crossed; the recorder
-    /// subscribed again for a fresh snapshot.
+    /// subscribed again for a fresh snapshot. (dYdX was recorded up to
+    /// 2026-10-26, before gaps were marked, so no published file has it.)
     Crossed,
     /// `unparsable`: the venue sent a book the format cannot hold.
     Unparsable,
     /// `shutdown`: the recorder was stopped (for an update); the `snapshot`
     /// seed after its restart ends the gap.
     Shutdown,
+    /// `delisted` (from 2026-12-09): the venue no longer lists the
+    /// instrument, for example an expired option. No data was lost: the
+    /// book ended.
+    Delisted,
+    /// `aws_recording_gap` (Hyperliquid L2 History): the recording
+    /// Hyperliquid publishes has a break here, no book message of any coin
+    /// for 60 seconds; the line's `gap_to_ms` is the time of the first
+    /// message after it.
+    AwsRecordingGap,
     /// Another reason, for example those of the old node lines
     /// (`sequence_jump`, `legacy_reconnect`, ...); the line itself says which
     /// ([`Gap::line`]).
@@ -153,6 +169,8 @@ impl GapReason {
             "crossed" => GapReason::Crossed,
             "unparsable" => GapReason::Unparsable,
             "shutdown" => GapReason::Shutdown,
+            "delisted" => GapReason::Delisted,
+            "aws_recording_gap" => GapReason::AwsRecordingGap,
             _ => GapReason::Other,
         }
     }
@@ -165,6 +183,8 @@ impl GapReason {
             GapReason::Crossed => "crossed",
             GapReason::Unparsable => "unparsable",
             GapReason::Shutdown => "shutdown",
+            GapReason::Delisted => "delisted",
+            GapReason::AwsRecordingGap => "aws_recording_gap",
             GapReason::Other => "other",
         }
     }
@@ -182,7 +202,10 @@ impl fmt::Display for GapReason {
 pub struct Gap {
     /// When the recorder noticed it, ticks: the line's `received_at_ms`
     /// (`detected_at_ms` in old node lines). It is the recorder's clock,
-    /// while records carry the venue's time where it gives one.
+    /// while records carry the venue's time where it gives one. In
+    /// Hyperliquid L2 History it is the time of the last book message, of
+    /// any coin, before the break, which can be the very time of the file's
+    /// last depth update before it.
     pub time: i64,
     /// Why.
     pub reason: GapReason,
@@ -270,19 +293,28 @@ pub struct Reader<R> {
 /// lines (the `n`-th seed line describes the `n`-th Clear) comes after Clear
 /// `n` and before Clear `n + 1`; an old node gap line, written after the
 /// seed that ends it (its `clear_ordinal`), comes before that seed's Clear.
-/// Within that stretch a gap goes before the first record whose time is at
-/// or after its own.
+/// Within that stretch a gap goes before the first trade whose time is at or
+/// after its own, never inside a depth transaction and never before a depth
+/// update: a gap line's `ordinal` is the number of depth transactions
+/// written when the feed broke, and the seed that ends the gap has the next
+/// one, so every depth update of the stretch was written before the gap,
+/// whatever its time says (the gap's time is the recorder's clock, and in
+/// Hyperliquid L2 History a gap can carry the very time of the last book
+/// before it). An old node gap line goes by time among depth updates too.
 #[derive(Debug, Default)]
 struct Gaps {
-    /// `(Clears before the gap, gap)`, in that order and then by time.
-    pending: Vec<(u64, Gap)>,
+    /// `(Clears before the gap, gap, an old node line)`, in that order and
+    /// then by time.
+    pending: Vec<(u64, Gap, bool)>,
     next: usize,
     /// Clears read so far.
     clears: u64,
+    /// The last depth update read did not end its transaction.
+    in_transaction: bool,
 }
 
 impl Gaps {
-    fn plan(lines: &[Line]) -> Vec<(u64, Gap)> {
+    fn plan(lines: &[Line]) -> Vec<(u64, Gap, bool)> {
         let mut seed_ordinals: Vec<Option<u64>> = Vec::new();
         let mut pending = Vec::new();
         for (index, line) in lines.iter().enumerate() {
@@ -295,7 +327,8 @@ impl Gaps {
             }
             let Some(time) = line.time() else { continue };
             let seeds = seed_ordinals.len() as u64;
-            let clears_before = match line.get("clear_ordinal").and_then(Value::as_u64) {
+            let clear_ordinal = line.get("clear_ordinal").and_then(Value::as_u64);
+            let clears_before = match clear_ordinal {
                 // An old node line, written after the seed that ends the gap.
                 Some(clear) => seed_ordinals
                     .iter()
@@ -308,18 +341,23 @@ impl Gaps {
                 reason: GapReason::from_name(&line.reason),
                 line: index,
             };
-            pending.push((clears_before, gap));
+            pending.push((clears_before, gap, clear_ordinal.is_some()));
         }
-        pending.sort_by_key(|&(clears, gap)| (clears, gap.time, gap.line));
+        pending.sort_by_key(|&(clears, gap, _)| (clears, gap.time, gap.line));
         pending
     }
 
     /// The next gap to place before `event`, when one is due.
     fn due_before(&mut self, event: &Event) -> Option<Gap> {
-        let &(clears, gap) = self.pending.get(self.next)?;
+        let &(clears, gap, old_node_line) = self.pending.get(self.next)?;
         let due = match event {
             // Every gap before this Clear goes before it, whatever its time.
             Event::Depth(update) if update.clears_book() => clears <= self.clears,
+            // Never inside a depth transaction.
+            _ if self.in_transaction => false,
+            // This update was written before the gap: no depth follows a gap
+            // until the seed that ends it.
+            Event::Depth(_) if !old_node_line => false,
             _ => clears < self.clears || (clears == self.clears && gap.time <= event.time()),
         };
         if due {
@@ -331,14 +369,17 @@ impl Gaps {
     }
 
     fn passed(&mut self, event: &Event) {
-        if matches!(event, Event::Depth(update) if update.clears_book()) {
-            self.clears += 1;
+        if let Event::Depth(update) = event {
+            if update.clears_book() {
+                self.clears += 1;
+            }
+            self.in_transaction = !update.ends_transaction();
         }
     }
 
     /// At the end of the file: the gaps not placed yet.
     fn remaining(&mut self) -> Option<Gap> {
-        let &(_, gap) = self.pending.get(self.next)?;
+        let &(_, gap, _) = self.pending.get(self.next)?;
         self.next += 1;
         Some(gap)
     }
@@ -377,17 +418,21 @@ impl<R: Read> Reader<R> {
     /// into the events, as [`Event::Gap`]. Lines of other kinds are only
     /// used to place the gaps, and gap lines without any time are left out.
     ///
-    /// A gap is placed before the first record whose time is at or after the
-    /// gap's ([`Gap::time`]), but never after the Clear that follows the gap
-    /// in the file nor before the one that precedes it: the `n`-th seed line
-    /// of the continuity file describes the `n`-th Clear of the data file, so
-    /// a gap line written after `n` seed lines belongs between Clear `n` and
-    /// Clear `n + 1` (an old node gap line, written after the seed that ends
-    /// it, before that seed's Clear). Gaps not placed by the end of the file
-    /// come last. Since records carry the venue's time and a gap the
-    /// recorder's, a gap can come a few records early or late within that
-    /// stretch; from 2026-11-26 the data file holds no depth updates between
-    /// a gap and the next Clear, only trades.
+    /// A gap is placed before the first trade whose time is at or after the
+    /// gap's ([`Gap::time`]), never inside a depth transaction, and never
+    /// before a depth update other than the Clear that ends the gap: the
+    /// data file holds no depth updates between a gap and that Clear, only
+    /// trades, so a depth update still to come was written before the gap,
+    /// whatever its time says. A gap is never placed after the Clear that
+    /// follows it in the file nor before the one that precedes it: the
+    /// `n`-th seed line of the continuity file describes the `n`-th Clear of
+    /// the data file, so a gap line written after `n` seed lines belongs
+    /// between Clear `n` and Clear `n + 1` (an old node gap line, written
+    /// after the seed that ends it, before that seed's Clear; such a line
+    /// goes by time among depth updates too). Gaps not placed by the end of
+    /// the file come last. Since trades carry the venue's time and a gap the
+    /// recorder's, a gap can come a few trades early or late within that
+    /// stretch.
     ///
     /// Call it before reading: Clears already read are counted, but gaps
     /// whose place was passed come at the next record.
@@ -403,8 +448,9 @@ impl<R: Read> Reader<R> {
     ///
     /// When the file holds no depth update later than `until`, the book is
     /// the file's last and [`L2Book::at_end`] is `true`: it is as of
-    /// [`L2Book::time`], which can be well before the moment asked (a file
-    /// cut short, a day whose recording stops early).
+    /// [`L2Book::time`], which can be well before the moment asked (the book
+    /// did not change again that day, the instrument stopped trading, or the
+    /// file is a preview or was cut short).
     pub fn book_at(self, until: i64, uncross: bool) -> Result<L2Book> {
         let mut book = L2Book::new().with_uncross(uncross);
         let mut at_end = true;
@@ -686,10 +732,10 @@ impl L2Book {
     /// `true` for a book made by [`Reader::book_at`] (or [`book_at`]) when
     /// the file ran out first: it holds no depth update later than the moment
     /// asked. The book is then the file's last, as of [`L2Book::time`], which
-    /// can be well before that moment (a file cut short, a recording that
-    /// stops early), and the file does not show whether the venue's book
-    /// changed after. `false` for a book that stopped at a later update, and
-    /// for one you apply the updates to yourself.
+    /// can be well before that moment: in a whole file the book did not
+    /// change again that day; in a preview or a file cut short, the file
+    /// does not show whether it did. `false` for a book that stopped at a
+    /// later update, and for one you apply the updates to yourself.
     pub fn at_end(&self) -> bool {
         self.at_end
     }
@@ -991,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn gaps_go_before_the_first_record_at_their_time() {
+    fn gaps_go_before_the_first_trade_at_their_time() {
         let data = file_of(&[
             depth(ms(100), 100.0, 1.0, BUY | CLEAR | END_OF_TRANSACTION),
             depth(ms(200), 100.0, 2.0, BUY | END_OF_TRANSACTION),
@@ -1052,6 +1098,109 @@ mod tests {
         assert!(at(249).is_known());
         let after = at(500);
         assert!(after.is_known() && after.best_ask().is_some());
+    }
+
+    #[test]
+    fn a_gap_never_goes_before_a_depth_update_of_its_stretch() {
+        // Hyperliquid L2 History: a gap can carry the very time of the last
+        // book before it (and a recorder's clock can run behind the
+        // venue's). No depth is written between a gap and the seed that ends
+        // it, so that update was written before the gap and is applied to a
+        // known book.
+        let data = file_of(&[
+            depth(ms(100), 100.0, 1.0, BUY | CLEAR | END_OF_TRANSACTION),
+            l2_trade(ms(150), 100.0, 1.0, 1, 1),
+            depth(ms(300), 100.0, 2.0, BUY),
+            depth(ms(300), 101.0, 2.0, SELL | END_OF_TRANSACTION),
+            l2_trade(ms(400), 100.0, 1.0, 2, 2),
+            depth(ms(900), 99.0, 1.0, BUY | CLEAR | END_OF_TRANSACTION),
+        ]);
+        let t = |ms: i64| ms * 10_000;
+        // The update's own time, and a little before it.
+        for at in [300, 295] {
+            let continuity = lines(&[
+                ("seed", "day_roll", 100),
+                ("gap", "aws_recording_gap", at),
+                ("seed", "resync", 900),
+            ]);
+            let reader = || Reader::new(&data[..]).with_continuity(&continuity);
+            assert_eq!(
+                sequence(reader()),
+                vec![
+                    ("clear", t(100)),
+                    ("trade", t(150)),
+                    ("depth", t(300)),
+                    ("depth", t(300)),
+                    ("gap", t(at)),
+                    ("trade", t(400)),
+                    ("clear", t(900)),
+                ],
+                "{at}"
+            );
+            // Every depth update lands on a known book; the gap's book holds
+            // the last one.
+            let mut book = L2Book::new();
+            for event in reader() {
+                let event = event.unwrap();
+                book.apply_event(&event);
+                match event {
+                    Event::Depth(_) => assert!(book.is_known(), "{at}"),
+                    Event::Gap(_) => assert_eq!(book.best_bid(), Some((100 * P, 2 * P))),
+                    _ => {}
+                }
+            }
+            let inside = reader().book_at(ms(400), false).unwrap();
+            assert!(!inside.is_known());
+            assert_eq!(inside.best_ask(), Some((101 * P, 2 * P)));
+            assert!(reader().book_at(ms(299), false).unwrap().is_known());
+        }
+        // With no trade after the last update, the gap comes right before
+        // the Clear that ends it.
+        let quiet = file_of(&[
+            depth(ms(100), 100.0, 1.0, BUY | CLEAR | END_OF_TRANSACTION),
+            depth(ms(300), 100.0, 2.0, BUY | END_OF_TRANSACTION),
+            depth(ms(900), 99.0, 1.0, BUY | CLEAR | END_OF_TRANSACTION),
+        ]);
+        let continuity = lines(&[
+            ("seed", "day_roll", 100),
+            ("gap", "disconnect", 300),
+            ("seed", "resync", 900),
+        ]);
+        let reader = || Reader::new(&quiet[..]).with_continuity(&continuity);
+        assert_eq!(
+            sequence(reader()),
+            vec![
+                ("clear", t(100)),
+                ("depth", t(300)),
+                ("gap", t(300)),
+                ("clear", t(900)),
+            ]
+        );
+        assert!(!reader().book_at(ms(310), false).unwrap().is_known());
+    }
+
+    #[test]
+    fn a_gap_never_goes_inside_a_depth_transaction() {
+        // A trade written between the updates of one transaction does not
+        // bring the gap in: it waits for the transaction's end.
+        let data = file_of(&[
+            depth(ms(100), 100.0, 1.0, BUY | CLEAR),
+            l2_trade(ms(100), 100.0, 1.0, 1, 1),
+            depth(ms(100), 101.0, 1.0, SELL | END_OF_TRANSACTION),
+            l2_trade(ms(200), 100.0, 1.0, 2, 2),
+        ]);
+        let continuity = lines(&[("seed", "snapshot", 100), ("gap", "disconnect", 90)]);
+        let t = |ms: i64| ms * 10_000;
+        assert_eq!(
+            sequence(Reader::new(&data[..]).with_continuity(&continuity)),
+            vec![
+                ("clear", t(100)),
+                ("trade", t(100)),
+                ("depth", t(100)),
+                ("gap", t(90)),
+                ("trade", t(200)),
+            ]
+        );
     }
 
     #[test]

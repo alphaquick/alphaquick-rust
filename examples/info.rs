@@ -33,6 +33,11 @@ fn price(value: Option<i64>) -> String {
     value.map_or_else(|| "-".to_string(), format_fixed)
 }
 
+/// `1 trade`, `2 trades`.
+fn count(number: u64, what: &str) -> String {
+    format!("{number} {what}{}", if number == 1 { "" } else { "s" })
+}
+
 fn info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let size = std::fs::metadata(path)
         .map_err(|error| format!("{}: {error}", path.display()))?
@@ -66,7 +71,6 @@ fn l2_info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let lines = if sidecar.is_file() {
         continuity::read(&sidecar)?
     } else {
-        println!("no continuity file next to it: gaps, if any, are not known");
         Vec::new()
     };
     let mut book = L2Book::new();
@@ -90,7 +94,23 @@ fn l2_info(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let t = event.time();
         range = Some(range.map_or((t, t), |(first, _)| (first, t)));
     }
-    println!("{depth} depth updates ({snapshots} snapshots start), {trades} trades, {gaps} gaps");
+    println!(
+        "{}, {} (fresh copies of the book), {}, {}",
+        count(depth, "depth update"),
+        count(snapshots, "seed"),
+        count(trades, "trade"),
+        count(gaps, "gap")
+    );
+    if !sidecar.is_file() {
+        if depth == 0 {
+            println!("trades only: such a file has no book and no continuity file");
+        } else {
+            println!(
+                "no continuity file next to it: gaps, if any, are not known (download it with \
+                 the data file; AlphaQuick's own recordings before 31 July 2026 have none)"
+            );
+        }
+    }
     if !lines.is_empty() {
         let seeds = lines.iter().filter(|l| l.is_seed()).count();
         println!(
